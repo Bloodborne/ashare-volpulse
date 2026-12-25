@@ -66,6 +66,7 @@
 
 - **技术架构、算法口径、数据源与本地开发打包**：请参阅 [技术架构与开发指南](docs/ARCHITECTURE.md)（新环境本地运行若遇 `Error: Electron uninstall` 可执行 `npm run ensure:electron`，`npm run dev` 亦会自动经国内镜像补全 Electron 二进制）
 - **版本更新记录**：请参阅 [CHANGELOG.md](CHANGELOG.md)
+- **自定义 HTTP 数据源协议（v1）**：如需接入自有行情服务，请参阅 [自定义 HTTP 数据源协议规范](docs/CUSTOM_PROVIDER_SPEC.md)
 - **开源协议**：[MIT License](LICENSE)
 
 > **免责声明**：本项目仅用于 A 股盘中成交额与量能变化的本地可视化监控与复盘研究，不构成任何投资建议，也不包含任何自动下单或交易执行功能。
