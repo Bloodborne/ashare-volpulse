@@ -84,6 +84,8 @@ export interface DashboardStateBuilderOptions {
     requiredCybScopeGroup?: CybScopeGroup | null
   ) => MultiDayBaselineResult | null;
   baselineMode?: BaselineMode;
+  customCybScopeGroup?: CybScopeGroup;
+  customProviderDisplayName?: string | null;
   energyConfig?: Partial<EnergyEngineConfig>;
   alertConfig?: Partial<AlertRuleConfig>;
   marketThresholds?: MarketThresholdRules;
@@ -134,6 +136,8 @@ export class DashboardStateBuilder {
   private readonly thresholdAlertEngine = new ThresholdAlertEngine();
   private hydratedTradeDate: string | null = null;
   private baselineMode: BaselineMode;
+  private customCybScopeGroup: CybScopeGroup;
+  private customProviderDisplayName: string | null;
   private energyConfig: EnergyEngineConfig;
   private marketThresholds: MarketThresholdRules;
   private indexThresholds: ManagedIndexThresholdMap;
@@ -145,6 +149,8 @@ export class DashboardStateBuilder {
     this.getPredictionProfile = options.getPredictionProfile;
     this.getMultiDayBaseline = options.getMultiDayBaseline;
     this.baselineMode = options.baselineMode ?? DEFAULT_BASELINE_MODE;
+    this.customCybScopeGroup = options.customCybScopeGroup ?? 'custom';
+    this.customProviderDisplayName = options.customProviderDisplayName ?? null;
     this.isStopped = options.isStopped;
     this.onAlertTriggered = options.onAlertTriggered;
 
@@ -167,6 +173,14 @@ export class DashboardStateBuilder {
 
   updateBaselineMode(mode: BaselineMode): void {
     this.baselineMode = mode;
+  }
+
+  updateCustomProviderMeta(
+    customCybScopeGroup: CybScopeGroup,
+    customProviderDisplayName: string | null
+  ): void {
+    this.customCybScopeGroup = customCybScopeGroup;
+    this.customProviderDisplayName = customProviderDisplayName;
   }
 
   updateMarketThresholds(next: MarketThresholdRules | null | undefined): void {
@@ -240,6 +254,7 @@ export class DashboardStateBuilder {
         degraded: false,
         degradedReasons: [],
         baselineMode: this.baselineMode,
+        customProviderDisplayName: this.customProviderDisplayName,
       },
       marketTotal: {
         symbol: MARKET_TOTAL_SYMBOL,
@@ -418,6 +433,7 @@ export class DashboardStateBuilder {
       degraded: degradedReasons.length > 0,
       degradedReasons,
       baselineMode: this.baselineMode,
+      customProviderDisplayName: this.customProviderDisplayName,
     };
 
     return {
@@ -767,6 +783,7 @@ export class DashboardStateBuilder {
       symbol,
       todayBars: todaySeries,
       liveSnap: ctx.mode === 'LIVE' ? snap : null,
+      customCybScopeGroup: this.customCybScopeGroup,
     });
     const multiDayBaseline =
       this.baselineMode === 'avg_5d' && !activeCybScope.conflict
@@ -788,6 +805,7 @@ export class DashboardStateBuilder {
           todayBars: todaySeries,
           prevBars: prevSeries,
           liveSnap: ctx.mode === 'LIVE' ? snap : null,
+          customCybScopeGroup: this.customCybScopeGroup,
         });
 
     let degraded = false;

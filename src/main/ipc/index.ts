@@ -1,5 +1,6 @@
 import { registerAlertIpcHandlers } from './alertIpc';
 import { registerCleanupIpcHandlers } from './cleanupIpc';
+import { registerCustomProviderIpcHandlers } from './customProviderIpc';
 import { registerMarketIpcHandlers } from './marketIpc';
 import { registerReplayIpcHandlers } from './replayIpc';
 import { registerSecretIpcHandlers } from './secretIpc';
@@ -12,6 +13,7 @@ export * from './types';
 export {
   registerAlertIpcHandlers,
   registerCleanupIpcHandlers,
+  registerCustomProviderIpcHandlers,
   registerMarketIpcHandlers,
   registerReplayIpcHandlers,
   registerSecretIpcHandlers,
@@ -26,6 +28,7 @@ export function registerAllIpcHandlers(ctx: MainIpcContext): void {
   registerWatchlistIpcHandlers(ctx);
   registerShellIpcHandlers(ctx);
   registerSecretIpcHandlers(ctx);
+  registerCustomProviderIpcHandlers(ctx);
   registerAlertIpcHandlers(ctx);
   registerReplayIpcHandlers(ctx);
   registerUpdateIpcHandlers(ctx);

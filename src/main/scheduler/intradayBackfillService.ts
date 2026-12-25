@@ -47,6 +47,7 @@ export interface IntradayBackfillServiceOptions {
   store: SchedulerMarketStore;
   primaryIntradayProvider: MarketDataProvider;
   secondaryIntradayProvider: MarketDataProvider;
+  customCybScopeGroup?: CybScopeGroup;
   nowFn: () => number;
   sleepFn?: SleepLike;
   backfillDelayMs?: number;
@@ -61,8 +62,9 @@ export interface IntradayBackfillServiceOptions {
 export class IntradayBackfillService {
   private readonly db: AppDatabase;
   private readonly store: SchedulerMarketStore;
-  private readonly primaryIntraday: MarketDataProvider;
-  private readonly secondaryIntraday: MarketDataProvider;
+  private primaryIntraday: MarketDataProvider;
+  private secondaryIntraday: MarketDataProvider;
+  private customCybScopeGroup: CybScopeGroup;
   private readonly nowFn: () => number;
   private readonly sleepFn: SleepLike;
   private readonly backfillDelayMs: number;
@@ -89,6 +91,7 @@ export class IntradayBackfillService {
     this.store = options.store;
     this.primaryIntraday = options.primaryIntradayProvider;
     this.secondaryIntraday = options.secondaryIntradayProvider;
+    this.customCybScopeGroup = options.customCybScopeGroup ?? 'custom';
     this.nowFn = options.nowFn;
     this.sleepFn = options.sleepFn ?? defaultSleep;
     this.backfillDelayMs = options.backfillDelayMs ?? 150;
@@ -99,6 +102,22 @@ export class IntradayBackfillService {
 
   getActiveIntradayProvider(): ProviderId | null {
     return this.activeIntradayProvider;
+  }
+
+  /** 动态更新主备分时源与自定义源创业板口径组，清理相关缓存以便下次 tick 重检 */
+  updateProviders(next: {
+    primaryIntradayProvider: MarketDataProvider;
+    secondaryIntradayProvider: MarketDataProvider;
+    customCybScopeGroup: CybScopeGroup;
+  }): void {
+    this.primaryIntraday = next.primaryIntradayProvider;
+    this.secondaryIntraday = next.secondaryIntradayProvider;
+    this.customCybScopeGroup = next.customCybScopeGroup;
+    this.loadedFromDbSymbols.clear();
+    this.multiDayBaselines.clear();
+    this.lastBackfillAttemptAt.clear();
+    this.cybRealignedGroups.clear();
+    this.activeIntradayProvider = null;
   }
 
   resetForDateContext(displayDateChanged: boolean, displayDate: string | null): void {
@@ -204,7 +223,7 @@ export class IntradayBackfillService {
     requiredCybScopeGroup?: CybScopeGroup | null
   ): MultiDayBaselineResult | null {
     if (this.isStopped() || !displayTradeDate) return null;
-    const cacheKey = `${symbol}|${displayTradeDate}|${requiredCybScopeGroup ?? ''}`;
+    const cacheKey = `${symbol}|${displayTradeDate}|${requiredCybScopeGroup ?? ''}|${this.customCybScopeGroup}`;
     if (this.multiDayBaselines.has(cacheKey)) {
       return this.multiDayBaselines.get(cacheKey) ?? null;
     }
@@ -213,6 +232,7 @@ export class IntradayBackfillService {
         ? loadMarketTotalMultiDayBaseline(this.db, displayTradeDate)
         : loadSymbolMultiDayBaseline(this.db, symbol, displayTradeDate, {
             requiredCybScopeGroup,
+            customCybScopeGroup: this.customCybScopeGroup,
           });
     this.multiDayBaselines.set(cacheKey, baseline);
     return baseline;
@@ -331,16 +351,29 @@ export class IntradayBackfillService {
 
     const todayBars = this.store.todayBars.get(sym) ?? [];
     const prevBars = this.store.prevBars.get(sym) ?? [];
-    if (!hasCybCrossSourceMismatch({ symbol: sym, todayBars, prevBars, liveSnap: snap })) {
+    if (
+      !hasCybCrossSourceMismatch({
+        symbol: sym,
+        todayBars,
+        prevBars,
+        liveSnap: snap,
+        customCybScopeGroup: this.customCybScopeGroup,
+      })
+    ) {
       return;
     }
 
-    const targetGroup = getCybScopeGroup(snap.source);
+    const targetGroup = getCybScopeGroup(snap.source, this.customCybScopeGroup);
     if (!targetGroup || this.cybRealignedGroups.has(targetGroup)) return;
     this.cybRealignedGroups.add(targetGroup);
 
     const targetProvider =
-      targetGroup === 'tx_sina' ? this.primaryIntraday : this.secondaryIntraday;
+      getCybScopeGroup(this.primaryIntraday.id, this.customCybScopeGroup) === targetGroup
+        ? this.primaryIntraday
+        : getCybScopeGroup(this.secondaryIntraday.id, this.customCybScopeGroup) === targetGroup
+          ? this.secondaryIntraday
+          : null;
+    if (!targetProvider) return;
     try {
       const days = await targetProvider.fetchIntradayMinutes(sym, 2);
       if (this.isStopped() || days.length === 0) return;
