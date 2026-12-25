@@ -9,6 +9,7 @@ import {
   APP_USER_MODEL_ID,
   APP_WINDOWS_EXE_NAME,
   DATABASE_FILENAME,
+  ENCRYPTED_CUSTOM_PROVIDER_TOKEN_FILENAME,
   ENCRYPTED_KEY_FILENAME,
 } from '../../shared/constants';
 import type {
@@ -687,7 +688,12 @@ async function scanCleanupTargets(ctx: UninstallCleanupContext): Promise<Scanned
   const candidateDbFiles = [dbPath, `${dbPath}-wal`, `${dbPath}-shm`];
   const existingDbFiles = candidateDbFiles.filter((file) => fsOps.existsSync(file));
   const encryptedKeyPath = joinForPlatform(ctx.platform, ctx.userDataDir, ENCRYPTED_KEY_FILENAME);
-  const encryptedKeyExists = fsOps.existsSync(encryptedKeyPath);
+  const customTokenPath = joinForPlatform(
+    ctx.platform,
+    ctx.userDataDir,
+    ENCRYPTED_CUSTOM_PROVIDER_TOKEN_FILENAME
+  );
+  const encryptedKeyExists = fsOps.existsSync(encryptedKeyPath) || fsOps.existsSync(customTokenPath);
   const userDataExists = fsOps.existsSync(ctx.userDataDir);
 
   if (ctx.platform !== 'win32') {
@@ -1027,6 +1033,7 @@ export async function executeUninstallCleanup(
     `${dbPath}-wal`,
     `${dbPath}-shm`,
     joinForPlatform(ctx.platform, ctx.userDataDir, ENCRYPTED_KEY_FILENAME),
+    joinForPlatform(ctx.platform, ctx.userDataDir, ENCRYPTED_CUSTOM_PROVIDER_TOKEN_FILENAME),
   ];
   for (const filePath of directFiles) {
     if (!fsOps.existsSync(filePath)) continue;
