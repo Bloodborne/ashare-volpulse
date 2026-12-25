@@ -117,7 +117,6 @@ export class IntradayBackfillService {
     this.multiDayBaselines.clear();
     this.lastBackfillAttemptAt.clear();
     this.cybRealignedGroups.clear();
-    this.activeIntradayProvider = null;
   }
 
   resetForDateContext(displayDateChanged: boolean, displayDate: string | null): void {
