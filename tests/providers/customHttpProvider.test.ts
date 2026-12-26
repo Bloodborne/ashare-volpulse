@@ -123,6 +123,15 @@ describe('CustomHttpProvider', () => {
             tradeDate: '2026-11-24',
             timestampMs: 1795417203000,
           },
+          {
+            symbol: '399006.SZ',
+            price: 2200,
+            prevClose: 2190,
+            open: -1,
+            turnover: 500_000_000,
+            tradeDate: '2026-11-24',
+            timestampMs: 1795417203000,
+          },
         ],
       });
     });
@@ -205,7 +214,7 @@ describe('CustomHttpProvider', () => {
             {
               tradeDate: '2026-11-23',
               prevClose: 3520,
-              auction: { openPrice: 0, auctionTurnover: 50 }, // 无效竞价应置 null
+              auction: { openPrice: 3520, auctionTurnover: 999 }, // 高于首分钟累计额 200，应置 null
               bars: [
                 { minuteIndex: 0, price: 3525, cumTurnover: 200 },
                 { minuteIndex: 2, price: 3530, cumTurnover: 450 }, // 缺 m=1，barTurnover 应为 null
@@ -284,6 +293,8 @@ describe('CustomHttpProvider', () => {
           items: [
             { symbol: '600519.SH', name: '贵州茅台', assetType: 'STOCK' },
             { symbol: '510300.SH', ticker: '510300', name: '沪深300ETF', exchange: 'SH', assetType: 'FUND' },
+            { symbol: '000001.SH', ticker: '000001', name: '畸形市场', exchange: 'SZ', assetType: 'INDEX' },
+            { symbol: '300750.SZ', ticker: '999999', name: '畸形代码', exchange: 'SZ', assetType: 'STOCK' },
             { symbol: '830799.BJ', name: '北证标的', assetType: 'STOCK' },
           ],
         })

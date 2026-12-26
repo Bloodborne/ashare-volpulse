@@ -239,11 +239,13 @@ export class SnapshotFailoverManager {
       err.provider === 'custom' &&
       !err.retryable;
 
-    // 指数退避翻倍（3s → 6s → 12s → 24s → 30s 上限）
-    this.effectiveIntervalSec = Math.min(
-      MAX_BACKOFF_INTERVAL_SEC,
-      Math.max(this.configuredIntervalSec, this.effectiveIntervalSec) * 2
-    );
+    // 自定义源不可重试错误（如 401/403/404）直接即刻切回健康备源，避免无故退避翻倍降频
+    if (!isCustomNonRetryable) {
+      this.effectiveIntervalSec = Math.min(
+        MAX_BACKOFF_INTERVAL_SEC,
+        Math.max(this.configuredIntervalSec, this.effectiveIntervalSec) * 2
+      );
+    }
 
     const isHithinkUnconfigured =
       this.activeSnapshotProvider === 'hithink' && !this.hithink.isConfigured();

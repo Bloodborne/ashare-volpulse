@@ -225,7 +225,7 @@ describe('PollingScheduler custom HTTP provider integration', () => {
       const searchRes = await scheduler.searchTickers('茅台');
       expect(searchRes[0].source).toBe('custom');
 
-      // 2. 自定义源 401 鉴权失败 → 无需等 3 次，立即故障转移到腾讯
+      // 2. 自定义源 401 鉴权失败 → 无需等 3 次，立即故障转移到腾讯且不无故翻倍退避间隔
       custom.fetchBatchSnapshots.mockRejectedValueOnce(
         new ProviderRequestError({
           provider: 'custom',
@@ -236,17 +236,72 @@ describe('PollingScheduler custom HTTP provider integration', () => {
       );
       const state2 = await scheduler.tickOnce();
       expect(state2.status.activeSnapshotProvider).toBe('tencent');
+      expect(state2.status.pollingIntervalSec).toBe(state2.status.configuredIntervalSec);
 
-      // 3. 热关闭自定义源并强制重载日历 → 切回腾讯 & 同花顺日历
+      // 3. 热关闭自定义源并强制重载日历 → 切回腾讯、清空残留 custom 分时源 & 重载同花顺日历
       configRef.current = { ...configRef.current, enabled: false };
       const state3 = await scheduler.applyCustomProviderConfig(configRef.current, {
         reloadCalendar: true,
       });
       expect(state3.status.activeSnapshotProvider).toBe('tencent');
+      expect(state3.status.activeIntradayProvider).not.toBe('custom');
       expect(state3.status.calendarSource).toBe('hithink');
       expect(state3.status.customProviderDisplayName).toBeNull();
       expect(hithinkCalSpy).toHaveBeenCalledTimes(1);
 
+      scheduler.stop();
+    } finally {
+      db.close();
+    }
+  });
+
+  it('cools down custom intraday provider for 60s after non-retryable 401 so multi-symbol backfill skips immediately', async () => {
+    const db = new AppDatabase(':memory:');
+    try {
+      const configRef = {
+        current: {
+          ...DEFAULT_CUSTOM_HTTP_PROVIDER_CONFIG,
+          enabled: true,
+          baseUrl: 'http://127.0.0.1:18080',
+          capabilities: { snapshots: true, intraday: true, calendar: false, search: false },
+          cybScopeGroup: 'custom' as const,
+        },
+      };
+      const tx = makeBuiltinProvider('tencent', tradeDate, prevDate, nowMs);
+      const sina = makeBuiltinProvider('sina', tradeDate, prevDate, nowMs);
+      const em = makeBuiltinProvider('eastmoney', tradeDate, prevDate, nowMs);
+      const hithink = new HithinkProvider({ secretStore: { getApiKey: () => 'hk-test' } });
+      vi.spyOn(hithink, 'fetchTradingDays').mockResolvedValue([
+        { date: prevDate, isOpen: true },
+        { date: tradeDate, isOpen: true },
+      ]);
+      const custom = makeCustomMock(tradeDate, prevDate, nowMs, configRef);
+      custom.fetchIntradayMinutes.mockRejectedValue(
+        new ProviderRequestError({
+          provider: 'custom',
+          message: '认证失败',
+          httpStatus: 401,
+          retryable: false,
+        })
+      );
+
+      const scheduler = new PollingScheduler({
+        database: db,
+        primarySnapshotProvider: tx,
+        secondarySnapshotProvider: sina,
+        primaryIntradayProvider: tx,
+        secondaryIntradayProvider: em,
+        hithinkProvider: hithink,
+        customHttpProvider: custom,
+        initialCustomProviderConfig: configRef.current,
+        nowFn: () => nowMs,
+        backfillDelayMs: 0,
+      });
+
+      const state = await scheduler.tickOnce();
+      expect(state.status.activeIntradayProvider).toBe('tencent');
+      // 并发度为 2：首个批次后即触发 60s 冷却，后续批次（其余 3 只指数）不再重复打 401 请求
+      expect(custom.fetchIntradayMinutes.mock.calls.length).toBeLessThanOrEqual(2);
       scheduler.stop();
     } finally {
       db.close();

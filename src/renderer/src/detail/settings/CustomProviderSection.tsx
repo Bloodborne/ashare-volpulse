@@ -140,10 +140,15 @@ export function CustomProviderSection({
         cybScopeGroup: effectiveDraft.cybScopeGroup,
       });
       onConfigSaved(saved);
+      const rawTimeout = effectiveDraft.timeoutMs.trim();
+      const timeoutAdjustedNote =
+        rawTimeout !== String(saved.timeoutMs)
+          ? `（请求超时已校准为 ${saved.timeoutMs}ms）`
+          : '';
       setFeedback(
         saved.enabled
-          ? '已保存并热切换至自定义 HTTP 数据源（无需重启）'
-          : '已保存（自定义数据源已关闭，使用默认内置源）'
+          ? `已保存并热切换至自定义 HTTP 数据源（无需重启）${timeoutAdjustedNote}`
+          : `已保存（自定义数据源已关闭，使用默认内置源）${timeoutAdjustedNote}`
       );
     } catch (err: unknown) {
       setErrorMsg(`保存失败：${err instanceof Error ? err.message : String(err)}`);

@@ -433,9 +433,24 @@ export class CustomHttpProvider implements MarketDataProvider {
           volumeShares = parsedVol;
         }
 
-        const open = parseStrictFiniteNumber(rawItem.open);
-        const high = parseStrictFiniteNumber(rawItem.high);
-        const low = parseStrictFiniteNumber(rawItem.low);
+        let open = price;
+        if (rawItem.open !== undefined && rawItem.open !== null) {
+          const parsedOpen = parseStrictFiniteNumber(rawItem.open);
+          if (!Number.isFinite(parsedOpen) || parsedOpen < 0) continue;
+          open = parsedOpen;
+        }
+        let high = price;
+        if (rawItem.high !== undefined && rawItem.high !== null) {
+          const parsedHigh = parseStrictFiniteNumber(rawItem.high);
+          if (!Number.isFinite(parsedHigh) || parsedHigh < 0) continue;
+          high = parsedHigh;
+        }
+        let low = price;
+        if (rawItem.low !== undefined && rawItem.low !== null) {
+          const parsedLow = parseStrictFiniteNumber(rawItem.low);
+          if (!Number.isFinite(parsedLow) || parsedLow < 0) continue;
+          low = parsedLow;
+        }
         const rawChangeAmt = parseStrictFiniteNumber(rawItem.changeAmt);
         const rawChangePct = parseStrictFiniteNumber(rawItem.changePct);
 
@@ -462,9 +477,9 @@ export class CustomHttpProvider implements MarketDataProvider {
           name,
           price,
           prevClose,
-          open: Number.isFinite(open) && open >= 0 ? open : price,
-          high: Number.isFinite(high) && high >= 0 ? high : price,
-          low: Number.isFinite(low) && low >= 0 ? low : price,
+          open,
+          high,
+          low,
           changeAmt,
           changePct,
           volumeShares,
@@ -601,6 +616,13 @@ export class CustomHttpProvider implements MarketDataProvider {
 
       const sortedRawBars = [...barsByIndex.values()].sort((a, b) => a.minuteIndex - b.minuteIndex);
       if (sortedRawBars.length === 0) continue;
+      if (
+        auction !== null &&
+        sortedRawBars[0].minuteIndex === 0 &&
+        auction.auctionTurnover > sortedRawBars[0].cumTurnover
+      ) {
+        auction = null;
+      }
 
       const bars: IntradayBarRow[] = sortedRawBars.map((item, idx) => {
         let barTurnover = item.barTurnover;
@@ -747,15 +769,17 @@ export class CustomHttpProvider implements MarketDataProvider {
           : inferredType;
       if (!assetType) continue;
 
-      const exchange: 'SH' | 'SZ' =
-        rawItem.exchange === 'SH' || rawItem.exchange === 'SZ'
-          ? rawItem.exchange
-          : parsedCode.exchange;
+      if (rawItem.exchange !== undefined && rawItem.exchange !== null) {
+        if (rawItem.exchange !== parsedCode.exchange) continue;
+      }
+      const exchange: 'SH' | 'SZ' = parsedCode.exchange;
 
-      const ticker =
-        typeof rawItem.ticker === 'string' && /^\d{6}$/.test(rawItem.ticker.trim())
-          ? rawItem.ticker.trim()
-          : parsedCode.ticker;
+      if (rawItem.ticker !== undefined && rawItem.ticker !== null) {
+        if (typeof rawItem.ticker !== 'string' || rawItem.ticker.trim() !== parsedCode.ticker) {
+          continue;
+        }
+      }
+      const ticker = parsedCode.ticker;
 
       seen.add(parsedCode.symbol);
       results.push({

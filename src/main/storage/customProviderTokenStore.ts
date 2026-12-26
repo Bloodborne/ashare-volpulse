@@ -61,6 +61,24 @@ export class CustomProviderTokenStore {
     }
   }
 
+  private writeEncryptedAtomically(encrypted: Buffer): void {
+    fs.mkdirSync(path.dirname(this.encryptedFilePath), { recursive: true });
+    const tmpPath = `${this.encryptedFilePath}.${process.pid}.${Date.now()}.tmp`;
+    try {
+      fs.writeFileSync(tmpPath, encrypted, { mode: 0o600 });
+      fs.renameSync(tmpPath, this.encryptedFilePath);
+    } catch (err) {
+      if (fs.existsSync(tmpPath)) {
+        try {
+          fs.unlinkSync(tmpPath);
+        } catch {
+          // 忽略临时文件清理失败
+        }
+      }
+      throw err;
+    }
+  }
+
   private async refreshCacheAsync(): Promise<void> {
     const available = await this.checkAsyncEncryptionAvailable();
     if (!available || !fs.existsSync(this.encryptedFilePath)) {
@@ -94,7 +112,7 @@ export class CustomProviderTokenStore {
       ) {
         try {
           const reEncrypted = await this.safeStorage.encryptStringAsync(decrypted);
-          fs.writeFileSync(this.encryptedFilePath, reEncrypted, { mode: 0o600 });
+          this.writeEncryptedAtomically(reEncrypted);
           this.cachedEncryptedFileMtimeMs = fs.statSync(this.encryptedFilePath).mtimeMs;
         } catch {
           // 重加密失败不影响已解密内存态
@@ -167,8 +185,7 @@ export class CustomProviderTokenStore {
       throw new Error('OS safeStorage encryption is not available.');
     }
     const encrypted = this.safeStorage.encryptString(trimmed);
-    fs.mkdirSync(path.dirname(this.encryptedFilePath), { recursive: true });
-    fs.writeFileSync(this.encryptedFilePath, encrypted, { mode: 0o600 });
+    this.writeEncryptedAtomically(encrypted);
   }
 
   async setTokenAsync(plainToken: string): Promise<void> {
@@ -186,8 +203,7 @@ export class CustomProviderTokenStore {
       throw new Error('OS safeStorage encryption is not available.');
     }
     const encrypted = await this.safeStorage.encryptStringAsync(trimmed);
-    fs.mkdirSync(path.dirname(this.encryptedFilePath), { recursive: true });
-    fs.writeFileSync(this.encryptedFilePath, encrypted, { mode: 0o600 });
+    this.writeEncryptedAtomically(encrypted);
     this.cachedToken = trimmed;
     try {
       this.cachedEncryptedFileMtimeMs = fs.statSync(this.encryptedFilePath).mtimeMs;

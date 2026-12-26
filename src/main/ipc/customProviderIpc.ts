@@ -23,6 +23,9 @@ export function registerCustomProviderIpcHandlers(ctx: MainIpcContext): void {
       if (!runtime.customProviderSettingsStore) {
         throw new Error('CustomProviderSettingsStore is not initialized.');
       }
+      if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+        throw new Error('自定义数据源配置参数无效。');
+      }
       const prev = runtime.customProviderSettingsStore.load();
       const next = runtime.customProviderSettingsStore.update(patch);
       const reloadCalendar =
@@ -48,6 +51,9 @@ export function registerCustomProviderIpcHandlers(ctx: MainIpcContext): void {
   ipcMain.handle(IPC_CHANNELS.CUSTOM_PROVIDER_SAVE_TOKEN, async (_event, token: string) => {
     if (!runtime.customProviderTokenStore) {
       throw new Error('CustomProviderTokenStore is not initialized.');
+    }
+    if (typeof token !== 'string') {
+      throw new Error('认证令牌参数必须是字符串。');
     }
     await runtime.customProviderTokenStore.setTokenAsync(token);
     const config = runtime.customProviderSettingsStore?.load();
@@ -87,6 +93,12 @@ export function registerCustomProviderIpcHandlers(ctx: MainIpcContext): void {
           capabilities: null,
           cybScopeGroup: null,
         };
+      }
+      if (
+        input !== undefined &&
+        (input === null || typeof input !== 'object' || Array.isArray(input))
+      ) {
+        throw new Error('连接测试参数无效。');
       }
       const result = await runtime.customHttpProvider.probeHealth(input);
       const draftToken = typeof input?.token === 'string' ? input.token.trim() : '';

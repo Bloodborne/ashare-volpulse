@@ -837,7 +837,7 @@ export async function buildUninstallCleanupPreview(
   const dbPath = joinForPlatform(ctx.platform, ctx.userDataDir, DATABASE_FILENAME);
   items.push({
     category: 'database',
-    label: '本地 SQLite 数据库（含 -wal / -shm）与加密 API Key',
+    label: '本地 SQLite 数据库（含 -wal / -shm）与加密凭据（API Key / 自定义数据源令牌）',
     target: dbPath,
     exists: scanned.databaseFiles.length > 0 || scanned.encryptedKeyExists,
   });

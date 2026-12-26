@@ -140,6 +140,8 @@ describe('CustomProviderTokenStore & sanitizeErrorText', () => {
     expect(status).toEqual({ configured: true, encryptionAvailable: true });
     expect(JSON.stringify(status)).not.toContain(secret);
     expect(store.getToken()).toBe(secret);
+    // 原子写入后目录内不应残留任何 .tmp 文件
+    expect(fs.readdirSync(dir).some((name) => name.endsWith('.tmp'))).toBe(false);
 
     const rt = createMainRuntimeContainer(true);
     rt.customProviderTokenStore = store;
