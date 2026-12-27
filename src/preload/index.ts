@@ -5,6 +5,7 @@ import type {
   AlertDirection,
   AlertDispatchPayload,
   DesktopShellState,
+  FusionTradeSide,
   HudMode,
   MarketDashboardState,
   MonitorConfig,
@@ -79,10 +80,10 @@ const api: PreloadApi = {
   getFusionPositions: () => ipcRenderer.invoke(IPC_CHANNELS.FUSION_GET_POSITIONS),
   clearFusionPosition: (symbol: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.FUSION_CLEAR_POSITION, symbol),
-  recordManualFusionEntry: (symbol: string, price: number) =>
-    ipcRenderer.invoke(IPC_CHANNELS.FUSION_RECORD_MANUAL_ENTRY, symbol, price),
-  simulateFusionAlert: (action: 'BUY' | 'SELL', symbol?: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.FUSION_SIMULATE_ALERT, action, symbol),
+  recordManualFusionEntry: (symbol: string, price: number, side?: FusionTradeSide) =>
+    ipcRenderer.invoke(IPC_CHANNELS.FUSION_RECORD_MANUAL_ENTRY, symbol, price, side),
+  simulateFusionAlert: (action: 'BUY' | 'SELL', symbol?: string, side?: FusionTradeSide) =>
+    ipcRenderer.invoke(IPC_CHANNELS.FUSION_SIMULATE_ALERT, action, symbol, side),
   dismissFusionPopup: (alertId?: number) =>
     ipcRenderer.invoke(IPC_CHANNELS.FUSION_POPUP_DISMISS, alertId),
   getFusionPopupQueue: () => ipcRenderer.invoke(IPC_CHANNELS.FUSION_POPUP_GET_QUEUE),

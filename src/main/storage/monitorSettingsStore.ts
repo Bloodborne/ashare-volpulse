@@ -96,6 +96,7 @@ export function sanitizeMonitorConfig(
           ...getFusionPresetConfig(src.fusionStrategy.preset),
           enabled: baseFusion.enabled,
           popupWindowEnabled: baseFusion.popupWindowEnabled,
+          etfReverseEnabled: baseFusion.etfReverseEnabled,
         }
       : baseFusion;
 

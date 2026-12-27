@@ -28,6 +28,12 @@ export type AlertEventType = 'VOLUME_SLOPE' | ThresholdAlertRuleType | 'FUSION_B
 /** Fusion 做 T 策略预设版本 */
 export type FusionStrategyPreset = 'high_avg_ref' | 'same_freq';
 
+/** 按标的类别自动分流的策略标识（ETF 双向互斥 / 个股纯正 T） */
+export type FusionStrategyId = 'etf_dual_t_mutex' | 'fusion_high_avg_ref';
+
+/** 做 T 交易方向（FWD=正T先买后卖，REV=反T先卖后买） */
+export type FusionTradeSide = 'FWD' | 'REV';
+
 /** Fusion 做 T 大盘量能过滤模式 */
 export type FusionMarketFilterMode = 'proj_rising' | 'not_shrinking_hard' | 'none';
 
@@ -42,9 +48,15 @@ export type FusionExitReason =
   | 'ACT15_T3_VOL_STALL'
   | 'NEXT_DAY_FORCE_T1'
   | 'EOD_FORCE_T0'
-  | 'EOD_GATE_EXIT';
+  | 'EOD_GATE_EXIT'
+  | 'REV_STOP_LOSS'
+  | 'REV_RECLAIM_VWAP'
+  | 'REV_T1_NO_NEW_LOW'
+  | 'REV_T3_VOL_RECOVER'
+  | 'REV_NEXT_DAY_FORCE_T1'
+  | 'REV_EOD_FORCE_T0';
 
-/** Fusion 做 T 策略全局配置（对齐 scripts/fusion_high_avg_ref.py 的 FusionHighAvgRefConfig） */
+/** Fusion 做 T 策略全局配置（对齐 fusion_high_avg_ref.py 与 etf_dual_t_mutex.py） */
 export interface FusionStrategyConfig {
   enabled: boolean;
   popupWindowEnabled: boolean;
@@ -81,12 +93,41 @@ export interface FusionStrategyConfig {
   maxHoldDays: number;
   overnightGate: FusionOvernightGate;
   enforceLimits: boolean;
+  /** ETF 专用：是否开启反 T 卖开（默认 true 常开互斥；单边高弹性主题 ETF 可按需关闭） */
+  etfReverseEnabled: boolean;
+  revShrinkTh: number;
+  revExpandTh: number;
+  revTurnDelta: number;
+  revSpikeCap: number;
+  revMktTh: number;
+  revVwapProx: number;
+  revMaxVwapDist: number;
+  revRl2BullBand: number;
+  revRl2BullExpand: number;
+  revStopLoss: number;
+  revD1Grace: number;
+  revD2Grace: number;
+  revVwapBuf: number;
+  revVwapConfirm: number;
+  revTWait: number;
+  revPbPct: number;
+  revNearLowPct: number;
+  revBrkEps: number;
+  revShrinkExitThresh: number;
+  revT3Slope: number;
+  revMaxHoldDays: number;
 }
 
 /** Fusion 做 T 信号结构化元信息（序列化存入 alert_events.fusion_meta_json） */
 export interface FusionAlertMeta {
   action: 'BUY' | 'SELL';
   preset: FusionStrategyPreset;
+  /** 触发策略标识（兼容历史未写入该字段的落库记录） */
+  strategyId?: FusionStrategyId;
+  /** 交易方向：FWD=正T，REV=ETF反T（缺省视为 FWD） */
+  tradeSide?: FusionTradeSide;
+  /** 是否为开仓信号（正T买入=true，反T卖开=true；平仓=false） */
+  isEntry?: boolean;
   triggerPrice: number;
   vwap: number | null;
   etfRoll5: number | null;
@@ -101,15 +142,23 @@ export interface FusionAlertMeta {
   invalidation: string;
 }
 
-/** fusion_positions 表记录（跨重启与隔夜 T+1 实盘持仓状态跟踪） */
+/** fusion_positions 表记录（跨重启与隔夜 T+1 实盘单户互斥持仓状态跟踪） */
 export interface FusionPositionRow {
   symbol: string;
   name: string;
   status: 'OPEN' | 'CLOSED';
+  side: FusionTradeSide;
+  /** 单户 1 份底仓 + 1 份现金口径下当前可卖份额（ETF 互斥交收用） */
+  availShares: number;
+  /** 当日新买处于 T+1 冻结态份额 */
+  frozenShares: number;
+  /** 最近一次完成 T+1 开盘交收的交易日 */
+  settlementDate: string | null;
   entryDate: string | null;
   entryMinuteIndex: number | null;
   entryPrice: number | null;
   entryDayMaxPrice: number | null;
+  entryDayMinPrice: number | null;
   holdTradingDays: number;
   lastEvalDate: string | null;
   lastEvalMinuteIndex: number | null;
@@ -123,16 +172,31 @@ export interface FusionPositionRow {
   surgeVolCount: number;
   seenAboveVwap: boolean;
   belowVwapCount: number;
+  refLow: number | null;
+  seenBounce: boolean;
+  peakSinceLow: number | null;
+  inDipRetest: boolean;
+  retestStartMinuteIndex: number | null;
+  retestMinPrice: number | null;
+  retestVolSum: number;
+  retestVolCount: number;
+  seenBelowVwap: boolean;
+  aboveVwapCount: number;
   pendingExitReason: FusionExitReason | null;
   entriesTodayDate: string | null;
   entriesTodayCount: number;
+  revEntriesTodayCount: number;
   updatedAt: number;
 }
 
 /** 单只自选股实时 Fusion 做 T 状态视图（供 HUD 与自选股列表展示） */
 export interface FusionSymbolLiveState {
   enabled: boolean;
+  strategyId: FusionStrategyId | null;
   inPosition: boolean;
+  positionSide: FusionTradeSide | null;
+  availShares: number | null;
+  frozenShares: number | null;
   entryDate: string | null;
   entryPrice: number | null;
   holdTradingDays: number;
@@ -141,6 +205,7 @@ export interface FusionSymbolLiveState {
   vwap: number | null;
   etfRoll5: number | null;
   entriesToday: number;
+  revEntriesToday: number;
   lastSignalAction: 'BUY' | 'SELL' | null;
   lastSignalReason: string | null;
   pendingExitReason: FusionExitReason | null;
@@ -154,6 +219,7 @@ export interface FusionDashboardState {
   preset: FusionStrategyPreset;
   spreadPct: number | null;
   rl2Blocked: boolean;
+  revRl2BullBlocked: boolean;
   mktProjJumpYi5: number | null;
   mktCumSlope5d: number | null;
   marketFilterSource: '10d_profile' | 'prev_day_fallback' | 'unavailable';

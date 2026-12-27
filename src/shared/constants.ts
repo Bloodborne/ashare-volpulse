@@ -325,7 +325,7 @@ export const SETTING_MONITOR_CONFIG = 'monitor.config';
 export const SETTING_AUTO_CHECK_UPDATE = 'update.autoCheckOnStartup';
 
 /** 应用自动更新 GitHub Release 配置 */
-export const GITHUB_RELEASE_REPO = 'LostMoonkin/ashare-volpulse';
+export const GITHUB_RELEASE_REPO = 'harryzhu123/ashare-volpulse';
 export const GITHUB_LATEST_RELEASE_API_URL = `https://api.github.com/repos/${GITHUB_RELEASE_REPO}/releases/latest`;
 export const GITHUB_RELEASES_PAGE_URL = `https://github.com/${GITHUB_RELEASE_REPO}/releases`;
 export const UPDATE_CACHE_DIRNAME = 'updates';

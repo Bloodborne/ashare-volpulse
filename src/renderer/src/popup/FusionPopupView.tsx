@@ -2,13 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import {
   formatFusionPrice,
   getFusionExitReasonLabel,
+  getFusionSignalTitle,
 } from '../../../core/fusionStrategyEngine';
 import { DEFAULT_FUSION_POPUP_DURATION_MS } from '../../../shared/constants';
 import type { AlertDispatchPayload } from '../../../shared/types';
 import { formatClockTime, formatSignedPct } from '../utils/format';
 
 /**
- * Fusion 做 T 实时置顶提醒弹窗（无边框透明、不抢键盘焦点、红买绿卖）
+ * Fusion 做 T 实时置顶提醒弹窗（无边框透明、不抢键盘焦点，区分正 T 买卖与 ETF 反 T 卖开/买回）
  */
 export function FusionPopupView() {
   const [alerts, setAlerts] = useState<AlertDispatchPayload[]>([]);
@@ -75,8 +76,12 @@ export function FusionPopupView() {
 
   const meta = current.fusionMeta ?? null;
   const isBuy = current.eventType === 'FUSION_BUY';
+  const isRev = meta?.tradeSide === 'REV';
+  const isEntry =
+    typeof meta?.isEntry === 'boolean' ? meta.isEntry : isRev ? !isBuy : isBuy;
   const toneClass = isBuy ? 'fusion-popup-buy' : 'fusion-popup-sell';
-  const actionText = isBuy ? '做T买入触发' : '做T卖出触发';
+  const pillText = isRev ? (isEntry ? '反卖' : '反买') : isEntry ? '正买' : '正卖';
+  const actionText = getFusionSignalTitle(meta, current.eventType ?? 'FUSION_SELL');
   const priceText = meta ? formatFusionPrice(meta.triggerPrice, current.symbol) : '—';
   const vwapText =
     meta && meta.vwap !== null ? formatFusionPrice(meta.vwap, current.symbol) : '—';
@@ -89,13 +94,35 @@ export function FusionPopupView() {
     meta && meta.spreadPct !== null ? formatSignedPct(meta.spreadPct, 2) : '—';
   const reasonLabel = meta ? getFusionExitReasonLabel(meta.exitReason) : '';
 
+  const metricLabel = isEntry
+    ? isRev
+      ? '+2%防卖飞'
+      : '-2%止损'
+    : isRev
+      ? '反T差价'
+      : '参考浮盈';
+
+  const confirmBtnLabel = isEntry
+    ? isRev
+      ? '忽略(未卖)'
+      : '忽略(未买)'
+    : meta?.limitBlocked
+      ? isRev
+        ? '手动已买回'
+        : '手动已平仓'
+      : isRev
+        ? '确认已买回'
+        : '确认已卖';
+
+  const shouldClearOnAction = isEntry || Boolean(meta?.limitBlocked);
+
   const handleOpenChart = () => {
     void window.api.openDetail({ symbol: current.symbol, tab: 'chart' });
     void window.api.dismissFusionPopup(current.id);
   };
 
-  const handleClearPosition = () => {
-    if (!current.isSimulated) {
+  const handlePrimaryConfirm = () => {
+    if (shouldClearOnAction && !current.isSimulated) {
       void window.api.clearFusionPosition(current.symbol);
     }
     void window.api.dismissFusionPopup(current.id);
@@ -115,11 +142,13 @@ export function FusionPopupView() {
         <header className="fusion-popup-header">
           <div className="fusion-popup-title-row">
             <span className={`fusion-popup-pill ${isBuy ? 'buy' : 'sell'}`}>
-              {isBuy ? '买' : '卖'}
+              {pillText}
             </span>
             <span className="fusion-popup-action">{actionText}</span>
             {current.isSimulated && <span className="fusion-popup-sim">模拟测试</span>}
-            {meta?.limitBlocked && <span className="fusion-popup-warn">跌停顺延</span>}
+            {meta?.limitBlocked && (
+              <span className="fusion-popup-warn">{isBuy ? '涨停顺延' : '跌停顺延'}</span>
+            )}
           </div>
           <div className="fusion-popup-meta-right">
             <span>{formatClockTime(current.createdAt)}</span>
@@ -156,9 +185,17 @@ export function FusionPopupView() {
               <strong>{spreadText}</strong>
             </div>
             <div>
-              <span>{isBuy ? '-2%止损' : '参考浮盈'}</span>
-              <strong className={isBuy ? 'fusion-text-stop' : meta && (meta.unrealizedPct ?? 0) >= 0 ? 'fusion-text-buy' : 'fusion-text-sell'}>
-                {isBuy
+              <span>{metricLabel}</span>
+              <strong
+                className={
+                  isEntry
+                    ? 'fusion-text-stop'
+                    : meta && (meta.unrealizedPct ?? 0) >= 0
+                      ? 'fusion-text-buy'
+                      : 'fusion-text-sell'
+                }
+              >
+                {isEntry
                   ? stopLossText
                   : meta && meta.unrealizedPct !== null
                     ? formatSignedPct(meta.unrealizedPct, 2)
@@ -168,7 +205,7 @@ export function FusionPopupView() {
           </div>
 
           <p className="fusion-popup-summary">
-            {isBuy
+            {isEntry
               ? meta?.ruleSummary ?? current.message
               : `${reasonLabel}${meta?.ruleSummary ? ` · ${meta.ruleSummary}` : ''}`}
           </p>
@@ -182,8 +219,12 @@ export function FusionPopupView() {
             {hovered ? '已暂停倒计时' : `${remainingSec}s 后自动收起`}
           </span>
           <div className="fusion-popup-actions">
-            <button type="button" className="fusion-btn fusion-btn-ghost" onClick={handleClearPosition}>
-              {isBuy ? '忽略(未买)' : '确认已卖'}
+            <button
+              type="button"
+              className="fusion-btn fusion-btn-ghost"
+              onClick={handlePrimaryConfirm}
+            >
+              {confirmBtnLabel}
             </button>
             <button type="button" className="fusion-btn fusion-btn-primary" onClick={handleOpenChart}>
               查看图表
