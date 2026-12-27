@@ -301,6 +301,50 @@ export function WatchlistPanel({
     }
   };
 
+  const handleToggleFusion = async (row: WatchlistItemRow, fusionEnabled: boolean) => {
+    setErrorMsg(null);
+    try {
+      const current = parseOverride(row.customThresholdsJson);
+      const next = await window.api.updateWatchlistItem({
+        symbol: row.symbol,
+        customThresholds: { ...current, fusionEnabled },
+      });
+      onWatchlistChanged(next);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleClearFusionPos = async (symbol: string) => {
+    setErrorMsg(null);
+    try {
+      await window.api.clearFusionPosition(symbol);
+      void window.api.refreshMarketNow().catch(() => {});
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleRecordFusionEntry = async (symbol: string, defaultPrice: number | null) => {
+    const raw = window.prompt(
+      `输入 ${symbol} 的实际做 T 买入价（确认后按此价格跟踪 -2% 止损与卖出信号）：`,
+      defaultPrice !== null && defaultPrice > 0 ? String(defaultPrice) : ''
+    );
+    if (raw === null) return;
+    const parsed = Number(raw.trim());
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      setErrorMsg('请输入大于 0 的有效买入价格');
+      return;
+    }
+    setErrorMsg(null);
+    try {
+      await window.api.recordManualFusionEntry(symbol, parsed);
+      void window.api.refreshMarketNow().catch(() => {});
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const openThresholdModal = (row: WatchlistItemRow) => {
     const ov = parseOverride(row.customThresholdsJson);
     setModalError(null);
@@ -333,17 +377,25 @@ export function WatchlistPanel({
       return;
     }
 
+    const currentRow = watchlistRows.find((r) => r.symbol === editingDraft.symbol);
+    const existingOv = currentRow ? parseOverride(currentRow.customThresholdsJson) : {};
+    const mergedPayload =
+      typeof existingOv.fusionEnabled === 'boolean'
+        ? { ...(validated.payload ?? {}), fusionEnabled: existingOv.fusionEnabled }
+        : validated.payload;
+
     setSavingModal(true);
     setModalError(null);
     setErrorMsg(null);
     try {
       const next = await window.api.updateWatchlistItem({
         symbol: editingDraft.symbol,
-        customThresholds: validated.payload,
+        customThresholds: mergedPayload,
       });
       onWatchlistChanged(next);
       setEditingDraft(null);
     } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
       setModalError(err instanceof Error ? err.message : String(err));
     } finally {
       setSavingModal(false);
@@ -468,6 +520,10 @@ export function WatchlistPanel({
               const turnover = resolveSymbolTurnover(snap);
               const badge = formatVolumeState(snap?.metrics?.volumeState);
               const hasCustom = Boolean(row.customThresholdsJson);
+              const parsedOv = parseOverride(row.customThresholdsJson);
+              const fusionRowEnabled =
+                typeof parsedOv.fusionEnabled === 'boolean' ? parsedOv.fusionEnabled : true;
+              const fState = market?.fusion?.symbolStates[row.symbol.toUpperCase()] ?? null;
               const toneClass = getSignedToneClass(pct);
 
               return (
@@ -498,8 +554,38 @@ export function WatchlistPanel({
                       {turnover !== null ? formatTurnover(turnover) : '待拉取/降级'}
                     </span>
                     <span className={`badge badge-compact badge-${badge.tone}`}>{badge.label}</span>
+                    {fState && fState.enabled && (
+                      <span
+                        className={`badge badge-compact ${
+                          fState.inPosition ? 'fusion-badge-hold' : 'badge-flat'
+                        }`}
+                        title={`做T状态：${fState.statusHint}${
+                          fState.vwap !== null ? ` · 均价 ${formatPrice(fState.vwap, row.symbol)}` : ''
+                        }${
+                          fState.etfRoll5 !== null ? ` · 5m量比 ${fState.etfRoll5.toFixed(2)}x` : ''
+                        }${
+                          fState.inPosition && fState.stopLossPrice !== null
+                            ? ` · 止损 ${formatPrice(fState.stopLossPrice, row.symbol)}`
+                            : ''
+                        }`}
+                      >
+                        {fState.inPosition
+                          ? `T持仓 ${fState.unrealizedPct !== null ? formatSignedPct(fState.unrealizedPct, 2) : ''}`
+                          : fState.vwap !== null
+                            ? `均${formatPrice(fState.vwap, row.symbol)}${fState.etfRoll5 !== null ? `/${fState.etfRoll5.toFixed(1)}x` : ''}`
+                            : 'T待机'}
+                      </span>
+                    )}
                   </div>
                   <div className="wl-col-actions">
+                    <label className="inline-check" title="单股 Fusion 做 T 实时监控开关">
+                      <input
+                        type="checkbox"
+                        checked={fusionRowEnabled}
+                        onChange={(e) => void handleToggleFusion(row, e.target.checked)}
+                      />
+                      <span>做T</span>
+                    </label>
                     <label className="inline-check" title="单股急放/急缩与价格/涨跌幅提醒开关">
                       <input
                         type="checkbox"
@@ -508,6 +594,24 @@ export function WatchlistPanel({
                       />
                       <span>提醒</span>
                     </label>
+                    {fState?.inPosition && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        title="清除该标的做 T 持仓跟踪（已平仓或未买入）"
+                        onClick={() => void handleClearFusionPos(row.symbol)}
+                      >
+                        平仓
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      title="手动登记或修正真实做 T 买入价"
+                      onClick={() => void handleRecordFusionEntry(row.symbol, fState?.entryPrice ?? price)}
+                    >
+                      {fState?.inPosition ? '改成本' : '记买入'}
+                    </button>
                     <button
                       type="button"
                       className={`btn btn-sm ${hasCustom ? 'btn-accent' : ''}`}

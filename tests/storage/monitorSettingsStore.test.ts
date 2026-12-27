@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { MonitorConfig } from '../../src/shared/types';
+import { DEFAULT_FUSION_STRATEGY_CONFIG } from '../../src/core/fusionStrategyEngine';
 import { AppDatabase } from '../../src/main/storage/database';
 import {
   DEFAULT_MONITOR_CONFIG,
@@ -67,6 +68,7 @@ describe('MonitorSettingsStore', () => {
         predictedBelowYi: null,
       },
       indexThresholds: {},
+      fusionStrategy: DEFAULT_FUSION_STRATEGY_CONFIG,
     });
 
     // 模拟重启重新加载

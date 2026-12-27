@@ -1,6 +1,11 @@
 import { Notification } from 'electron';
 import { extractAlertBaselineTag } from '../../core/baselineEngine';
 import {
+  formatFusionPrice,
+  getFusionExitReasonLabel,
+  isFusionAlertEventType,
+} from '../../core/fusionStrategyEngine';
+import {
   getThresholdCategoryLabel,
   getThresholdRuleActionLabel,
   isThresholdAlertEventType,
@@ -55,6 +60,36 @@ export function buildAlertNotification(
   isSimulated: boolean
 ): Omit<NativeNotificationRequest, 'silent'> {
   const simSuffix = isSimulated ? '（测试演练，非实盘信号）' : '';
+
+  if (isFusionAlertEventType(event.eventType)) {
+    const isBuy = event.eventType === 'FUSION_BUY';
+    const prefix = isSimulated ? '【模拟测试】' : isBuy ? '🔴 ' : '🟢 ';
+    const title = `${prefix}${isBuy ? '做T买入触发' : '做T卖出触发'} · ${event.name}`;
+    const meta = event.fusionMeta;
+    if (meta) {
+      const priceText = formatFusionPrice(meta.triggerPrice, event.symbol);
+      const vwapText = meta.vwap !== null ? `均价 ${formatFusionPrice(meta.vwap, event.symbol)}` : '';
+      const rollText = meta.etfRoll5 !== null ? `量比 ${meta.etfRoll5.toFixed(2)}x` : '';
+      const extraText = isBuy
+        ? meta.stopLossPrice !== null
+          ? `止损 ${formatFusionPrice(meta.stopLossPrice, event.symbol)}`
+          : ''
+        : `${getFusionExitReasonLabel(meta.exitReason)}${
+            meta.unrealizedPct !== null ? ` · 浮盈 ${formatSignedPct(meta.unrealizedPct, 2)}` : ''
+          }`;
+      const bodyParts = [`触发价 ${priceText}`, vwapText, rollText, extraText].filter(Boolean);
+      return {
+        title,
+        body: `${bodyParts.join(' · ')}${simSuffix}`,
+        symbol: event.symbol,
+      };
+    }
+    return {
+      title,
+      body: `${event.message}${simSuffix}`,
+      symbol: event.symbol,
+    };
+  }
 
   if (isThresholdAlertEventType(event.eventType)) {
     const ruleType = event.eventType;
