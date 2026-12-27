@@ -9,6 +9,9 @@ import type {
   AlertEventType,
   AuctionSnapshotRow,
   DatabaseRetentionStats,
+  FusionAlertMeta,
+  FusionExitReason,
+  FusionPositionRow,
   IntradayBarRow,
   PruneResult,
   ThresholdAlertMeta,
@@ -100,6 +103,7 @@ export class AppDatabase {
         cum_ratio REAL,
         rule_key TEXT,
         threshold_meta_json TEXT,
+        fusion_meta_json TEXT,
         message TEXT NOT NULL,
         created_at INTEGER NOT NULL,
         is_read INTEGER NOT NULL DEFAULT 0
@@ -112,11 +116,38 @@ export class AppDatabase {
         key TEXT PRIMARY KEY,
         value_json TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS fusion_positions (
+        symbol TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'CLOSED',
+        entry_date TEXT,
+        entry_minute_index INTEGER,
+        entry_price REAL,
+        entry_day_max_price REAL,
+        hold_trading_days INTEGER NOT NULL DEFAULT 0,
+        last_eval_date TEXT,
+        last_eval_minute_index INTEGER,
+        ref_high REAL,
+        seen_pullback INTEGER NOT NULL DEFAULT 0,
+        trough_since_high REAL,
+        in_surge INTEGER NOT NULL DEFAULT 0,
+        surge_start_minute_index INTEGER,
+        surge_max_price REAL,
+        surge_vol_sum REAL NOT NULL DEFAULT 0,
+        surge_vol_count INTEGER NOT NULL DEFAULT 0,
+        seen_above_vwap INTEGER NOT NULL DEFAULT 0,
+        below_vwap_count INTEGER NOT NULL DEFAULT 0,
+        pending_exit_reason TEXT,
+        entries_today_date TEXT,
+        entries_today_count INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      );
     `);
 
     // 兼容旧版数据库平滑幂等迁移：
     // 放宽 alert_events.direction / slope / window_multiple / cum_ratio 为可空，
-    // 补充 event_type（历史记录回填 VOLUME_SLOPE）、rule_key、threshold_meta_json 与 is_read，
+    // 补充 event_type（历史记录回填 VOLUME_SLOPE）、rule_key、threshold_meta_json、fusion_meta_json 与 is_read，
     // 事务内重建表并严格保留原 id 与全部历史记录。
     const alertColumns = this.db.prepare('PRAGMA table_info(alert_events)').all() as Array<{
       name: string;
@@ -141,6 +172,7 @@ export class AppDatabase {
       const selectThresholdMeta = alertColMap.has('threshold_meta_json')
         ? 'threshold_meta_json'
         : 'NULL';
+      const selectFusionMeta = alertColMap.has('fusion_meta_json') ? 'fusion_meta_json' : 'NULL';
       const selectIsRead = alertColMap.has('is_read') ? 'COALESCE(is_read, 0)' : '0';
 
       this.runInTransaction(() => {
@@ -174,6 +206,7 @@ export class AppDatabase {
             cum_ratio REAL,
             rule_key TEXT,
             threshold_meta_json TEXT,
+            fusion_meta_json TEXT,
             message TEXT NOT NULL,
             created_at INTEGER NOT NULL,
             is_read INTEGER NOT NULL DEFAULT 0
@@ -181,12 +214,12 @@ export class AppDatabase {
           INSERT INTO alert_events_migrated (
             id, symbol, name, trade_date, minute_index, event_type,
             direction, slope, window_multiple, cum_ratio,
-            rule_key, threshold_meta_json, message, created_at, is_read
+            rule_key, threshold_meta_json, fusion_meta_json, message, created_at, is_read
           )
           SELECT
             id, symbol, name, trade_date, minute_index, ${selectEventType},
             direction, slope, window_multiple, cum_ratio,
-            ${selectRuleKey}, ${selectThresholdMeta}, message, created_at, ${selectIsRead}
+            ${selectRuleKey}, ${selectThresholdMeta}, ${selectFusionMeta}, message, created_at, ${selectIsRead}
           FROM alert_events;
           DROP TABLE alert_events;
           ALTER TABLE alert_events_migrated RENAME TO alert_events;
@@ -212,6 +245,9 @@ export class AppDatabase {
         }
       });
     } else {
+      if (!alertColMap.has('fusion_meta_json')) {
+        this.db.exec('ALTER TABLE alert_events ADD COLUMN fusion_meta_json TEXT;');
+      }
       this.db.exec(`
         CREATE INDEX IF NOT EXISTS idx_alert_events_trade_date_rule_key
           ON alert_events (trade_date, rule_key);
@@ -601,13 +637,15 @@ export class AppDatabase {
   insertAlertEvent(event: AlertEventInput): number {
     const eventType: AlertEventType = event.eventType ?? 'VOLUME_SLOPE';
     const thresholdMetaJson = event.thresholdMeta ? JSON.stringify(event.thresholdMeta) : null;
+    const fusionMetaJson = event.fusionMeta ? JSON.stringify(event.fusionMeta) : null;
     const result = this.db
       .prepare(
         `INSERT INTO alert_events (
            symbol, name, trade_date, minute_index, event_type, direction,
-           slope, window_multiple, cum_ratio, rule_key, threshold_meta_json, message, created_at
+           slope, window_multiple, cum_ratio, rule_key, threshold_meta_json, fusion_meta_json,
+           message, created_at
          )
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         event.symbol,
@@ -621,6 +659,7 @@ export class AppDatabase {
         event.cumRatio ?? null,
         event.ruleKey ?? null,
         thresholdMetaJson,
+        fusionMetaJson,
         event.message,
         event.createdAt
       );
@@ -634,7 +673,7 @@ export class AppDatabase {
             .prepare(
               `SELECT id, symbol, name, trade_date, minute_index, event_type, direction,
                       slope, window_multiple, cum_ratio, rule_key, threshold_meta_json,
-                      message, created_at, is_read
+                      fusion_meta_json, message, created_at, is_read
                FROM alert_events
                WHERE trade_date = ?
                ORDER BY created_at DESC, id DESC
@@ -645,7 +684,7 @@ export class AppDatabase {
             .prepare(
               `SELECT id, symbol, name, trade_date, minute_index, event_type, direction,
                       slope, window_multiple, cum_ratio, rule_key, threshold_meta_json,
-                      message, created_at, is_read
+                      fusion_meta_json, message, created_at, is_read
                FROM alert_events
                ORDER BY created_at DESC, id DESC
                LIMIT ?`
@@ -664,6 +703,7 @@ export class AppDatabase {
       cum_ratio: number | null;
       rule_key: string | null;
       threshold_meta_json: string | null;
+      fusion_meta_json: string | null;
       message: string;
       created_at: number;
       is_read: number;
@@ -676,6 +716,14 @@ export class AppDatabase {
           thresholdMeta = JSON.parse(r.threshold_meta_json) as ThresholdAlertMeta;
         } catch {
           thresholdMeta = null;
+        }
+      }
+      let fusionMeta: FusionAlertMeta | null = null;
+      if (r.fusion_meta_json) {
+        try {
+          fusionMeta = JSON.parse(r.fusion_meta_json) as FusionAlertMeta;
+        } catch {
+          fusionMeta = null;
         }
       }
       return {
@@ -691,11 +739,155 @@ export class AppDatabase {
         cumRatio: r.cum_ratio,
         ruleKey: r.rule_key,
         thresholdMeta,
+        fusionMeta,
         message: r.message,
         createdAt: r.created_at,
         isRead: r.is_read === 1,
       };
     });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 5b. fusion_positions（Fusion 做 T 实盘持仓与日内状态跟踪）
+  // ---------------------------------------------------------------------------
+
+  getFusionPositions(): FusionPositionRow[] {
+    const rows = this.db
+      .prepare(
+        `SELECT symbol, name, status, entry_date, entry_minute_index, entry_price,
+                entry_day_max_price, hold_trading_days, last_eval_date, last_eval_minute_index,
+                ref_high, seen_pullback, trough_since_high, in_surge, surge_start_minute_index,
+                surge_max_price, surge_vol_sum, surge_vol_count, seen_above_vwap,
+                below_vwap_count, pending_exit_reason, entries_today_date, entries_today_count,
+                updated_at
+         FROM fusion_positions
+         ORDER BY updated_at DESC, symbol ASC`
+      )
+      .all() as Array<{
+      symbol: string;
+      name: string;
+      status: string;
+      entry_date: string | null;
+      entry_minute_index: number | null;
+      entry_price: number | null;
+      entry_day_max_price: number | null;
+      hold_trading_days: number;
+      last_eval_date: string | null;
+      last_eval_minute_index: number | null;
+      ref_high: number | null;
+      seen_pullback: number;
+      trough_since_high: number | null;
+      in_surge: number;
+      surge_start_minute_index: number | null;
+      surge_max_price: number | null;
+      surge_vol_sum: number;
+      surge_vol_count: number;
+      seen_above_vwap: number;
+      below_vwap_count: number;
+      pending_exit_reason: string | null;
+      entries_today_date: string | null;
+      entries_today_count: number;
+      updated_at: number;
+    }>;
+
+    return rows.map((r) => ({
+      symbol: r.symbol,
+      name: r.name,
+      status: r.status === 'OPEN' ? 'OPEN' : 'CLOSED',
+      entryDate: r.entry_date,
+      entryMinuteIndex: r.entry_minute_index,
+      entryPrice: r.entry_price,
+      entryDayMaxPrice: r.entry_day_max_price,
+      holdTradingDays: r.hold_trading_days,
+      lastEvalDate: r.last_eval_date,
+      lastEvalMinuteIndex: r.last_eval_minute_index,
+      refHigh: r.ref_high,
+      seenPullback: r.seen_pullback === 1,
+      troughSinceHigh: r.trough_since_high,
+      inSurge: r.in_surge === 1,
+      surgeStartMinuteIndex: r.surge_start_minute_index,
+      surgeMaxPrice: r.surge_max_price,
+      surgeVolSum: r.surge_vol_sum,
+      surgeVolCount: r.surge_vol_count,
+      seenAboveVwap: r.seen_above_vwap === 1,
+      belowVwapCount: r.below_vwap_count,
+      pendingExitReason: (r.pending_exit_reason ?? null) as FusionExitReason | null,
+      entriesTodayDate: r.entries_today_date,
+      entriesTodayCount: r.entries_today_count,
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  upsertFusionPosition(row: FusionPositionRow): void {
+    this.db
+      .prepare(
+        `INSERT INTO fusion_positions (
+           symbol, name, status, entry_date, entry_minute_index, entry_price,
+           entry_day_max_price, hold_trading_days, last_eval_date, last_eval_minute_index,
+           ref_high, seen_pullback, trough_since_high, in_surge, surge_start_minute_index,
+           surge_max_price, surge_vol_sum, surge_vol_count, seen_above_vwap,
+           below_vwap_count, pending_exit_reason, entries_today_date, entries_today_count,
+           updated_at
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(symbol) DO UPDATE SET
+           name = excluded.name,
+           status = excluded.status,
+           entry_date = excluded.entry_date,
+           entry_minute_index = excluded.entry_minute_index,
+           entry_price = excluded.entry_price,
+           entry_day_max_price = excluded.entry_day_max_price,
+           hold_trading_days = excluded.hold_trading_days,
+           last_eval_date = excluded.last_eval_date,
+           last_eval_minute_index = excluded.last_eval_minute_index,
+           ref_high = excluded.ref_high,
+           seen_pullback = excluded.seen_pullback,
+           trough_since_high = excluded.trough_since_high,
+           in_surge = excluded.in_surge,
+           surge_start_minute_index = excluded.surge_start_minute_index,
+           surge_max_price = excluded.surge_max_price,
+           surge_vol_sum = excluded.surge_vol_sum,
+           surge_vol_count = excluded.surge_vol_count,
+           seen_above_vwap = excluded.seen_above_vwap,
+           below_vwap_count = excluded.below_vwap_count,
+           pending_exit_reason = excluded.pending_exit_reason,
+           entries_today_date = excluded.entries_today_date,
+           entries_today_count = excluded.entries_today_count,
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        row.symbol,
+        row.name,
+        row.status,
+        row.entryDate,
+        row.entryMinuteIndex,
+        row.entryPrice,
+        row.entryDayMaxPrice,
+        row.holdTradingDays,
+        row.lastEvalDate,
+        row.lastEvalMinuteIndex,
+        row.refHigh,
+        row.seenPullback ? 1 : 0,
+        Number.isFinite(row.troughSinceHigh ?? Number.NaN) ? row.troughSinceHigh : null,
+        row.inSurge ? 1 : 0,
+        row.surgeStartMinuteIndex,
+        row.surgeMaxPrice,
+        row.surgeVolSum,
+        row.surgeVolCount,
+        row.seenAboveVwap ? 1 : 0,
+        row.belowVwapCount,
+        row.pendingExitReason,
+        row.entriesTodayDate,
+        row.entriesTodayCount,
+        row.updatedAt
+      );
+  }
+
+  deleteFusionPosition(symbol: string): boolean {
+    const result = this.db
+      .prepare('DELETE FROM fusion_positions WHERE symbol = ?')
+      .run(symbol.trim().toUpperCase());
+    return Number(result.changes) > 0;
   }
 
   /** 查询指定交易日已落盘触发的阈值规则 ruleKey 集合（用于主进程启动与切日水合防重复触发） */

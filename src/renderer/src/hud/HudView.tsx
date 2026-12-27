@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  formatFusionPrice,
+  getFusionExitReasonLabel,
+  isFusionAlertEventType,
+} from '../../../core/fusionStrategyEngine';
+import {
   getThresholdCategoryLabel,
   isThresholdAlertEventType,
   resolveThresholdAlertTone,
@@ -51,7 +56,7 @@ export interface HudAlertPresentation {
   summaryText: string;
 }
 
-/** 按多态告警事件类型解析 HUD 呼吸高亮样式与标准/极简横幅文案（兼容阈值提醒可空斜率字段） */
+/** 按多态告警事件类型解析 HUD 呼吸高亮样式与标准/极简横幅文案（兼容阈值提醒与 Fusion 做 T 信号） */
 export function resolveHudAlertPresentation(
   activeAlert: AlertDispatchPayload | null
 ): HudAlertPresentation {
@@ -64,6 +69,21 @@ export function resolveHudAlertPresentation(
     : activeAlert.isSimulated
       ? '[模拟测试] '
       : '';
+
+  if (isFusionAlertEventType(activeAlert.eventType)) {
+    const isBuy = activeAlert.eventType === 'FUSION_BUY';
+    const meta = activeAlert.fusionMeta;
+    const detail = meta
+      ? isBuy
+        ? `买 ${formatFusionPrice(meta.triggerPrice, activeAlert.symbol)} · 止损 ${formatFusionPrice(meta.stopLossPrice, activeAlert.symbol)}`
+        : `${getFusionExitReasonLabel(meta.exitReason)} ${formatFusionPrice(meta.triggerPrice, activeAlert.symbol)}`
+      : activeAlert.message;
+    return {
+      pulseClass: isBuy ? 'pulse-surge' : 'pulse-shrink',
+      bannerClass: isBuy ? 'surge' : 'shrink',
+      summaryText: `${prefix}做T${isBuy ? '买入' : '卖出'} · ${activeAlert.name} · ${detail}`,
+    };
+  }
 
   if (isThresholdAlertEventType(activeAlert.eventType)) {
     const tone =
@@ -618,6 +638,35 @@ export function HudContent({
                       <span className="hud-quote-turn">
                         {turnover !== null ? formatTurnover(turnover) : '降级'}
                       </span>
+                      {(() => {
+                        const fState = market?.fusion?.symbolStates[item.symbol.toUpperCase()];
+                        if (!fState || !fState.enabled) return null;
+                        if (fState.inPosition) {
+                          const pnlText =
+                            fState.unrealizedPct !== null
+                              ? formatSignedPct(fState.unrealizedPct, 1)
+                              : '';
+                          return (
+                            <span
+                              className="badge badge-compact fusion-badge-hold"
+                              title={`做T持仓 D${fState.holdTradingDays} · 入场 ${fState.entryPrice ?? '—'} · 止损 ${fState.stopLossPrice ?? '—'}`}
+                            >
+                              T{pnlText || '持仓'}
+                            </span>
+                          );
+                        }
+                        if (fState.pendingExitReason) {
+                          return (
+                            <span
+                              className="badge badge-compact badge-warn"
+                              title="跌停封板，开板顺延卖出"
+                            >
+                              T顺延
+                            </span>
+                          );
+                        }
+                        return null;
+                      })()}
                       <span
                         className={`badge badge-compact ${statusBadge.badgeClass}`}
                         title={statusBadge.title}
