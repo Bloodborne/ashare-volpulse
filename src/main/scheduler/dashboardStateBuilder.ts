@@ -209,6 +209,7 @@ export class DashboardStateBuilder {
     name: string;
     tradeDate: string;
     price: number;
+    side?: 'FWD' | 'REV';
     nowMs: number;
   }): FusionPositionRow {
     const snap = this.store.latestSnapshots.get(params.symbol.trim().toUpperCase());
@@ -219,6 +220,7 @@ export class DashboardStateBuilder {
       tradeDate: params.tradeDate,
       minuteIndex,
       price: params.price,
+      side: params.side,
       nowMs: params.nowMs,
     });
     if (!this.isStopped()) {
@@ -546,6 +548,7 @@ export class DashboardStateBuilder {
       preset: fusionConfig.preset,
       spreadPct: marketContext.spreadPct,
       rl2Blocked: marketContext.rl2Blocked,
+      revRl2BullBlocked: marketContext.revRl2BullBlocked,
       mktProjJumpYi5: marketContext.mktProjJumpYi5,
       mktCumSlope5d: marketContext.mktCumSlope5d,
       marketFilterSource: marketContext.source,

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   formatFusionPrice,
   getFusionExitReasonLabel,
+  getFusionSignalTitle,
   isFusionAlertEventType,
 } from '../../../core/fusionStrategyEngine';
 import {
@@ -238,6 +239,10 @@ export function AlertsPanel({
             if (isFusionAlertEventType(item.eventType)) {
               const isBuy = item.eventType === 'FUSION_BUY';
               const meta = item.fusionMeta ?? null;
+              const isRev = meta?.tradeSide === 'REV';
+              const isEntry =
+                typeof meta?.isEntry === 'boolean' ? meta.isEntry : isRev ? !isBuy : isBuy;
+              const badgeTitle = getFusionSignalTitle(meta, item.eventType);
               return (
                 <div
                   key={item.id}
@@ -254,11 +259,16 @@ export function AlertsPanel({
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                       {!item.isRead && <span className="unread-dot" aria-label="未读" />}
                       <span className={`badge ${isBuy ? 'badge-up' : 'badge-down'}`}>
-                        {isBuy ? '做T买入' : '做T卖出'}
+                        {badgeTitle}
                       </span>
                       {meta?.exitReason && (
                         <span className="badge badge-compact badge-muted">
                           {getFusionExitReasonLabel(meta.exitReason)}
+                        </span>
+                      )}
+                      {meta?.limitBlocked && (
+                        <span className="badge badge-compact badge-warn">
+                          {isBuy ? '涨停顺延' : '跌停顺延'}
                         </span>
                       )}
                       <span
@@ -295,11 +305,11 @@ export function AlertsPanel({
                       触发价 {formatFusionPrice(meta.triggerPrice, item.symbol)}
                       {meta.vwap !== null ? ` · 均价 ${formatFusionPrice(meta.vwap, item.symbol)}` : ''}
                       {meta.etfRoll5 !== null ? ` · 5m量比 ${meta.etfRoll5.toFixed(2)}x` : ''}
-                      {isBuy && meta.stopLossPrice !== null
-                        ? ` · 止损 ${formatFusionPrice(meta.stopLossPrice, item.symbol)}`
+                      {isEntry && meta.stopLossPrice !== null
+                        ? ` · ${isRev ? '防卖飞止损' : '止损'} ${formatFusionPrice(meta.stopLossPrice, item.symbol)}`
                         : ''}
-                      {!isBuy && meta.unrealizedPct !== null
-                        ? ` · 浮盈 ${formatSignedPct(meta.unrealizedPct, 2)}`
+                      {!isEntry && meta.unrealizedPct !== null
+                        ? ` · ${isRev ? '反T差价' : '浮盈'} ${formatSignedPct(meta.unrealizedPct, 2)}`
                         : ''}
                     </div>
                   )}

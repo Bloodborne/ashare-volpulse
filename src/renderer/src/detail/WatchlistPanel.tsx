@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { DEFAULT_ALERT_CONFIG } from '../../../core/alertEngine';
+import { resolveFusionSymbolStrategy } from '../../../core/fusionStrategyEngine';
 import { MONITORED_INDEX_SYMBOLS, OPTIONAL_INDEX_SYMBOLS } from '../../../shared/constants';
 import {
   parseOptionalChangePctAboveInput,
@@ -8,6 +9,7 @@ import {
 } from '../../../shared/thresholdRules';
 import type {
   AlertMatchModeType,
+  FusionTradeSide,
   MarketDashboardState,
   MonitorConfig,
   SlopeWindowOption,
@@ -325,20 +327,26 @@ export function WatchlistPanel({
     }
   };
 
-  const handleRecordFusionEntry = async (symbol: string, defaultPrice: number | null) => {
+  const handleRecordFusionEntry = async (
+    symbol: string,
+    defaultPrice: number | null,
+    side: FusionTradeSide = 'FWD'
+  ) => {
+    const label = side === 'REV' ? '反T卖开价' : '正T买入价';
+    const stopNote = side === 'REV' ? '+2% 防卖飞买回' : '-2% 止损与卖出';
     const raw = window.prompt(
-      `输入 ${symbol} 的实际做 T 买入价（确认后按此价格跟踪 -2% 止损与卖出信号）：`,
+      `输入 ${symbol} 的实际 ${label}（确认后按此价格跟踪 ${stopNote} 信号）：`,
       defaultPrice !== null && defaultPrice > 0 ? String(defaultPrice) : ''
     );
     if (raw === null) return;
     const parsed = Number(raw.trim());
     if (!Number.isFinite(parsed) || parsed <= 0) {
-      setErrorMsg('请输入大于 0 的有效买入价格');
+      setErrorMsg(`请输入大于 0 的有效${label}`);
       return;
     }
     setErrorMsg(null);
     try {
-      await window.api.recordManualFusionEntry(symbol, parsed);
+      await window.api.recordManualFusionEntry(symbol, parsed, side);
       void window.api.refreshMarketNow().catch(() => {});
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -524,6 +532,8 @@ export function WatchlistPanel({
               const fusionRowEnabled =
                 typeof parsedOv.fusionEnabled === 'boolean' ? parsedOv.fusionEnabled : true;
               const fState = market?.fusion?.symbolStates[row.symbol.toUpperCase()] ?? null;
+              const symStrategy = resolveFusionSymbolStrategy(row.symbol);
+              const isEtfSym = symStrategy === 'etf_dual_t_mutex';
               const toneClass = getSignedToneClass(pct);
 
               return (
@@ -554,6 +564,18 @@ export function WatchlistPanel({
                       {turnover !== null ? formatTurnover(turnover) : '待拉取/降级'}
                     </span>
                     <span className={`badge badge-compact badge-${badge.tone}`}>{badge.label}</span>
+                    {symStrategy !== null && (
+                      <span
+                        className="scope-tag"
+                        title={
+                          isEtfSym
+                            ? '适用 etf_dual_t_mutex（正反 T 单户 T+1 互斥）'
+                            : '适用 fusion_high_avg_ref（仅正 T，不含反 T）'
+                        }
+                      >
+                        {isEtfSym ? 'ETF双T' : '个股正T'}
+                      </span>
+                    )}
                     {fState && fState.enabled && (
                       <span
                         className={`badge badge-compact ${
@@ -565,27 +587,38 @@ export function WatchlistPanel({
                           fState.etfRoll5 !== null ? ` · 5m量比 ${fState.etfRoll5.toFixed(2)}x` : ''
                         }${
                           fState.inPosition && fState.stopLossPrice !== null
-                            ? ` · 止损 ${formatPrice(fState.stopLossPrice, row.symbol)}`
+                            ? ` · ${fState.positionSide === 'REV' ? '防卖飞' : '止损'} ${formatPrice(fState.stopLossPrice, row.symbol)}`
                             : ''
                         }`}
                       >
                         {fState.inPosition
-                          ? `T持仓 ${fState.unrealizedPct !== null ? formatSignedPct(fState.unrealizedPct, 2) : ''}`
-                          : fState.vwap !== null
-                            ? `均${formatPrice(fState.vwap, row.symbol)}${fState.etfRoll5 !== null ? `/${fState.etfRoll5.toFixed(1)}x` : ''}`
-                            : 'T待机'}
+                          ? `${fState.positionSide === 'REV' ? '反T空底仓' : '正T持仓'} ${fState.unrealizedPct !== null ? formatSignedPct(fState.unrealizedPct, 2) : ''}`
+                          : isEtfSym && fState.availShares === 0
+                            ? 'T+1已冻'
+                            : fState.vwap !== null
+                              ? `均${formatPrice(fState.vwap, row.symbol)}${fState.etfRoll5 !== null ? `/${fState.etfRoll5.toFixed(1)}x` : ''}`
+                              : 'T待机'}
                       </span>
                     )}
                   </div>
                   <div className="wl-col-actions">
-                    <label className="inline-check" title="单股 Fusion 做 T 实时监控开关">
-                      <input
-                        type="checkbox"
-                        checked={fusionRowEnabled}
-                        onChange={(e) => void handleToggleFusion(row, e.target.checked)}
-                      />
-                      <span>做T</span>
-                    </label>
+                    {symStrategy !== null && (
+                      <label
+                        className="inline-check"
+                        title={
+                          isEtfSym
+                            ? '单只 ETF 正反 T 互斥实时监控开关'
+                            : '单只个股 Fusion 正 T 实时监控开关'
+                        }
+                      >
+                        <input
+                          type="checkbox"
+                          checked={fusionRowEnabled}
+                          onChange={(e) => void handleToggleFusion(row, e.target.checked)}
+                        />
+                        <span>做T</span>
+                      </label>
+                    )}
                     <label className="inline-check" title="单股急放/急缩与价格/涨跌幅提醒开关">
                       <input
                         type="checkbox"
@@ -598,20 +631,50 @@ export function WatchlistPanel({
                       <button
                         type="button"
                         className="btn btn-sm"
-                        title="清除该标的做 T 持仓跟踪（已平仓或未买入）"
+                        title="清除该标的做 T 持仓跟踪（已平仓或未开仓）"
                         onClick={() => void handleClearFusionPos(row.symbol)}
                       >
                         平仓
                       </button>
                     )}
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      title="手动登记或修正真实做 T 买入价"
-                      onClick={() => void handleRecordFusionEntry(row.symbol, fState?.entryPrice ?? price)}
-                    >
-                      {fState?.inPosition ? '改成本' : '记买入'}
-                    </button>
+                    {symStrategy !== null && fState?.inPosition && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        title="手动修正当前做 T 持仓开仓均价"
+                        onClick={() =>
+                          void handleRecordFusionEntry(
+                            row.symbol,
+                            fState.entryPrice ?? price,
+                            fState.positionSide ?? 'FWD'
+                          )
+                        }
+                      >
+                        改成本
+                      </button>
+                    )}
+                    {symStrategy !== null && !fState?.inPosition && (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          title="手动登记实际正 T 买入价"
+                          onClick={() => void handleRecordFusionEntry(row.symbol, price, 'FWD')}
+                        >
+                          {isEtfSym ? '记正买' : '记买入'}
+                        </button>
+                        {isEtfSym && (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            title="手动登记实际 ETF 反 T 卖开价"
+                            onClick={() => void handleRecordFusionEntry(row.symbol, price, 'REV')}
+                          >
+                            记反卖
+                          </button>
+                        )}
+                      </>
+                    )}
                     <button
                       type="button"
                       className={`btn btn-sm ${hasCustom ? 'btn-accent' : ''}`}

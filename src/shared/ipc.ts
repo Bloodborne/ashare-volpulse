@@ -8,6 +8,7 @@ import type {
   DatabaseRetentionStats,
   DesktopShellState,
   FusionPositionRow,
+  FusionTradeSide,
   HudMode,
   MarketDashboardState,
   MonitorConfig,
@@ -144,8 +145,16 @@ export interface PreloadApi {
   simulateAlert(direction: AlertDirection, symbol?: string): Promise<AlertDispatchPayload>;
   getFusionPositions(): Promise<FusionPositionRow[]>;
   clearFusionPosition(symbol: string): Promise<FusionPositionRow[]>;
-  recordManualFusionEntry(symbol: string, price: number): Promise<FusionPositionRow[]>;
-  simulateFusionAlert(action: 'BUY' | 'SELL', symbol?: string): Promise<AlertDispatchPayload>;
+  recordManualFusionEntry(
+    symbol: string,
+    price: number,
+    side?: FusionTradeSide
+  ): Promise<FusionPositionRow[]>;
+  simulateFusionAlert(
+    action: 'BUY' | 'SELL',
+    symbol?: string,
+    side?: FusionTradeSide
+  ): Promise<AlertDispatchPayload>;
   dismissFusionPopup(alertId?: number): Promise<void>;
   getFusionPopupQueue(): Promise<AlertDispatchPayload[]>;
   getReplayAvailableDates(): Promise<ReplayAvailableDateInfo[]>;

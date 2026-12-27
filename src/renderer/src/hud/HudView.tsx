@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   formatFusionPrice,
   getFusionExitReasonLabel,
+  getFusionSignalTitle,
   isFusionAlertEventType,
 } from '../../../core/fusionStrategyEngine';
 import {
@@ -73,15 +74,19 @@ export function resolveHudAlertPresentation(
   if (isFusionAlertEventType(activeAlert.eventType)) {
     const isBuy = activeAlert.eventType === 'FUSION_BUY';
     const meta = activeAlert.fusionMeta;
+    const isRev = meta?.tradeSide === 'REV';
+    const isEntry =
+      typeof meta?.isEntry === 'boolean' ? meta.isEntry : isRev ? !isBuy : isBuy;
+    const signalTitle = getFusionSignalTitle(meta, activeAlert.eventType);
     const detail = meta
-      ? isBuy
-        ? `买 ${formatFusionPrice(meta.triggerPrice, activeAlert.symbol)} · 止损 ${formatFusionPrice(meta.stopLossPrice, activeAlert.symbol)}`
+      ? isEntry
+        ? `${isRev ? '卖开' : '买'} ${formatFusionPrice(meta.triggerPrice, activeAlert.symbol)} · ${isRev ? '防卖飞' : '止损'} ${formatFusionPrice(meta.stopLossPrice, activeAlert.symbol)}`
         : `${getFusionExitReasonLabel(meta.exitReason)} ${formatFusionPrice(meta.triggerPrice, activeAlert.symbol)}`
       : activeAlert.message;
     return {
       pulseClass: isBuy ? 'pulse-surge' : 'pulse-shrink',
       bannerClass: isBuy ? 'surge' : 'shrink',
-      summaryText: `${prefix}做T${isBuy ? '买入' : '卖出'} · ${activeAlert.name} · ${detail}`,
+      summaryText: `${prefix}${signalTitle} · ${activeAlert.name} · ${detail}`,
     };
   }
 
@@ -642,6 +647,7 @@ export function HudContent({
                         const fState = market?.fusion?.symbolStates[item.symbol.toUpperCase()];
                         if (!fState || !fState.enabled) return null;
                         if (fState.inPosition) {
+                          const isRev = fState.positionSide === 'REV';
                           const pnlText =
                             fState.unrealizedPct !== null
                               ? formatSignedPct(fState.unrealizedPct, 1)
@@ -649,19 +655,30 @@ export function HudContent({
                           return (
                             <span
                               className="badge badge-compact fusion-badge-hold"
-                              title={`做T持仓 D${fState.holdTradingDays} · 入场 ${fState.entryPrice ?? '—'} · 止损 ${fState.stopLossPrice ?? '—'}`}
+                              title={`${isRev ? 'ETF反T空底仓' : '正T持仓'} D${fState.holdTradingDays} · 入场 ${fState.entryPrice ?? '—'} · ${isRev ? '防卖飞' : '止损'} ${fState.stopLossPrice ?? '—'}`}
                             >
-                              T{pnlText || '持仓'}
+                              {isRev ? '反T' : '正T'}{pnlText || '持仓'}
                             </span>
                           );
                         }
                         if (fState.pendingExitReason) {
+                          const isRevBlock = fState.pendingExitReason.startsWith('REV_');
                           return (
                             <span
                               className="badge badge-compact badge-warn"
-                              title="跌停封板，开板顺延卖出"
+                              title={isRevBlock ? '涨停封板，开板顺延买回' : '跌停封板，开板顺延卖出'}
                             >
                               T顺延
+                            </span>
+                          );
+                        }
+                        if (fState.strategyId === 'etf_dual_t_mutex' && fState.availShares === 0) {
+                          return (
+                            <span
+                              className="badge badge-compact badge-muted"
+                              title="今日已完成 T 平仓，份额按 A 股 T+1 冻结"
+                            >
+                              T冻
                             </span>
                           );
                         }

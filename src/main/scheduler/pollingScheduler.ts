@@ -276,7 +276,11 @@ export class PollingScheduler {
     return this.db.getFusionPositions();
   }
 
-  recordManualFusionEntry(symbol: string, price: number): FusionPositionRow[] {
+  recordManualFusionEntry(
+    symbol: string,
+    price: number,
+    side?: 'FWD' | 'REV'
+  ): FusionPositionRow[] {
     const normalized = symbol.trim().toUpperCase();
     const watchlistItem = this.db
       .getWatchlist()
@@ -290,6 +294,7 @@ export class PollingScheduler {
       name,
       tradeDate,
       price,
+      side,
       nowMs: this.nowFn(),
     });
     this.configRevision += 1;
