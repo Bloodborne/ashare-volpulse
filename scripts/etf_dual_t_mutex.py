@@ -10,6 +10,8 @@
   杜绝独立双账本反向自相抵消与同日卖完再卖的违规成交。
 - 严格因果：特征截至分钟 t，统一在 t+1 分钟成交，绝无未来函数。
 - 连续交易时段严格折叠 11:30–13:00 午休（索引 0..239 对应 09:30–11:30 与 13:00–15:00）。
+- 默认双边关闭近 3 分钟贴均价线条件（use_prox3=False，保留 ±1.5% 乖离上限与原版出场）；
+  可用 --prox3 恢复旧版双边贴线。
 - 支持可选严格因果 MA60 开关（--ma60-switch）：昨收 > MA60 仅运行正 T，否则放开正反 T。
 - 仅依赖 Python 3.10+ 标准库与 NumPy，复用同目录 fusion_high_avg_ref.py。
 - 全程仅计算固定本金纯单利收益（sum(net_ret)，不计复利）。
@@ -17,6 +19,7 @@
 用法示例：
   python3 scripts/etf_dual_t_mutex.py --self-test
   python3 scripts/etf_dual_t_mutex.py --npz dataset.npz --asset-key kc --asset-type cyb_etf --cost-mode fixed --cost-rt 0.0004
+  python3 scripts/etf_dual_t_mutex.py --npz dataset.npz --asset-key kc --asset-type cyb_etf --prox3
   python3 scripts/etf_dual_t_mutex.py --npz dataset.npz --asset-key cyb --asset-type cyb_etf --ma60-switch --export-csv trades.csv
 """
 
@@ -73,6 +76,7 @@ class EtfDualTMutexConfig:
     mkt_filter_mode: str = "proj_rising"
     mkt_filter_th: float = 0.0
     vwap_prox: float = 0.002
+    use_prox3: bool = False       # 双边去 3 分钟贴线（ETF 默认）；True 恢复旧版双边贴线
     max_vwap_dist: float = 0.015
     anti_knife: bool = True
     session_start_bar: int = 14   # 09:45
@@ -138,6 +142,7 @@ class EtfDualTMutexConfig:
             mkt_filter_mode=self.mkt_filter_mode,
             mkt_filter_th=self.mkt_filter_th,
             vwap_prox=self.vwap_prox,
+            use_prox3=self.use_prox3,
             max_vwap_dist=self.max_vwap_dist,
             anti_knife=self.anti_knife,
             session_start_bar=self.session_start_bar,
@@ -213,11 +218,9 @@ def compute_reverse_sell_matrix(
         & (r <= cfg.rev_spike_cap)
     )
     mkt_weak = np.isfinite(fc.proj_jump_yi5) & (fc.proj_jump_yi5 <= cfg.rev_mkt_th)
-    vwap_break_prox = (
-        (p < vw)
-        & (rfe.p_max3_prev >= vw * (1.0 - cfg.rev_vwap_prox))
-        & (p >= vw * (1.0 - cfg.rev_max_vwap_dist))
-    )
+    vwap_break_prox = (p < vw) & (p >= vw * (1.0 - cfg.rev_max_vwap_dist))
+    if cfg.use_prox3:
+        vwap_break_prox &= rfe.p_max3_prev >= vw * (1.0 - cfg.rev_vwap_prox)
     mom_dn = np.isfinite(fc.p_ret5) & (fc.p_ret5 < 0.0)
     not_bull_squeeze = ~(
         (np.abs(fc.spread) <= cfg.rev_rl2_bull_band)
@@ -848,7 +851,7 @@ def _inject_rev_raw(raw: dict[str, Any], d: int, bar: int = 30) -> None:
 
 
 def run_self_test() -> None:
-    """运行 8 项内置合成数据确定性自检。"""
+    """运行 9 项内置合成数据确定性自检。"""
     cfg = EtfDualTMutexConfig()
     d = 12
 
@@ -973,9 +976,43 @@ def run_self_test() -> None:
     assert st2["cum_simple_pct"] == round(float(r2["daily_pnl"].sum()) * 100.0, 2)
     assert st2["n_fwd"] == 0 and st2["n_rev"] == 1
 
+    # 9) 双边去贴线默认行为、--prox3 旧版切换与 ±1.5% 乖离上限
+    def _make_noprox_raw(side: str, bar30_price: float) -> dict[str, Any]:
+        raw = _make_base_raw()
+        raw["amt"][d, 15:28] = 0.5e7
+        raw["amt"][d, 26:31] = 2.0e7
+        raw["adj_vwap"][d, :] = 1.000
+        if side == "FWD":
+            raw["mkt_amt"][d, 26:31] = 9e9
+            raw["adj_price"][d, 20:30] = 1.006  # t=27..29 动量为 0 不抢跑，t=30 时 p_min3_prev > 1.002 * vwap
+            raw["adj_price"][d, 30:] = bar30_price
+        else:
+            raw["mkt_amt"][d, 26:31] = 2e9
+            raw["adj_price"][d, 20:30] = 0.994  # t=27..29 动量为 0 不抢跑，t=30 时 p_max3_prev < 0.998 * vwap
+            raw["adj_price"][d, 30:] = bar30_price
+        raw["raw_price"][d, :] = raw["adj_price"][d, :]
+        return raw
+
+    fc9_fwd = MarketFeatureCache(**_make_noprox_raw("FWD", 1.010))
+    r9_fwd_def = run_dual_t_mutex_backtest(fc9_fwd, EtfDualTMutexConfig())
+    assert len(r9_fwd_def["trades"]) == 1 and r9_fwd_def["trades"][0]["side"] == "FWD" and r9_fwd_def["trades"][0]["entry_bar"] == 31, r9_fwd_def["trades"]
+    r9_fwd_prox = run_dual_t_mutex_backtest(fc9_fwd, EtfDualTMutexConfig(use_prox3=True))
+    assert len(r9_fwd_prox["trades"]) == 0, f"正T开启 --prox3 应拦截未贴线信号，实际 {r9_fwd_prox['trades']}"
+
+    fc9_rev = MarketFeatureCache(**_make_noprox_raw("REV", 0.990))
+    r9_rev_def = run_dual_t_mutex_backtest(fc9_rev, EtfDualTMutexConfig())
+    assert len(r9_rev_def["trades"]) == 1 and r9_rev_def["trades"][0]["side"] == "REV" and r9_rev_def["trades"][0]["entry_bar"] == 31, r9_rev_def["trades"]
+    r9_rev_prox = run_dual_t_mutex_backtest(fc9_rev, EtfDualTMutexConfig(use_prox3=True))
+    assert len(r9_rev_prox["trades"]) == 0, f"反T开启 --prox3 应拦截未贴线信号，实际 {r9_rev_prox['trades']}"
+
+    fc9_fwd_far = MarketFeatureCache(**_make_noprox_raw("FWD", 1.020))
+    fc9_rev_far = MarketFeatureCache(**_make_noprox_raw("REV", 0.980))
+    assert len(run_dual_t_mutex_backtest(fc9_fwd_far, EtfDualTMutexConfig())["trades"]) == 0, "正T超 +1.5% 乖离上限应拦截"
+    assert len(run_dual_t_mutex_backtest(fc9_rev_far, EtfDualTMutexConfig())["trades"]) == 0, "反T超 -1.5% 乖离上限应拦截"
+
     print(
         "[SELF-TEST PASSED] 正T因果/d1_grace、反T收益与止损、双向T+1交收阻断、"
-        "持仓互斥、涨跌停约束、MA60开关与纯单利恒等式全部通过。"
+        "持仓互斥、涨跌停约束、MA60开关、纯单利恒等式与双边去贴线/--prox3切换全部通过。"
     )
 
 
@@ -993,6 +1030,7 @@ def main() -> None:
     parser.add_argument("--cost-mode", choices=("fixed", "stock_real_hist"), default="fixed", help="成本口径")
     parser.add_argument("--cost-rt", type=float, default=0.0004, help="固定双边成本比例（ETF 默认 0.0004）")
     parser.add_argument("--ma60-switch", action="store_true", help="开启因果 MA60 开关（昨收 > MA60 时关闭反 T）")
+    parser.add_argument("--prox3", action="store_true", help="恢复旧版双边 3 分钟贴线条件（默认已去除）")
     parser.add_argument("--export-csv", type=Path, help="可选：导出成交明细 CSV 路径")
     parser.add_argument("--json", action="store_true", help="以 JSON 格式输出摘要")
     args = parser.parse_args()
@@ -1008,6 +1046,7 @@ def main() -> None:
         cost_mode=args.cost_mode,
         cost_rt=args.cost_rt,
         enable_ma60_switch=bool(args.ma60_switch),
+        use_prox3=bool(args.prox3),
     )
     fc = load_dual_cache_from_npz(args.npz, args.asset_key, args.asset_type)
     res = run_dual_t_mutex_backtest(fc, cfg, return_trades=True)
@@ -1023,7 +1062,8 @@ def main() -> None:
         return
 
     mode_label = "MA60开关互斥" if cfg.enable_ma60_switch else "常开互斥"
-    print(f"=== {cfg.name}（{mode_label}）回测摘要（固定本金纯单利，{args.asset_key}） ===")
+    prox_label = "双边贴线(--prox3)" if cfg.use_prox3 else "双边去贴线"
+    print(f"=== {cfg.name}（{mode_label} / {prox_label}）回测摘要（固定本金纯单利，{args.asset_key}） ===")
     print(f"区间：{stats['eval_start']} ~ {stats['eval_end']}（{stats['eval_days']} 个交易日）")
     print(f"单利累计收益：{stats['cum_simple_pct']:+.2f}%（正T {stats['fwd_simple_pct']:+.2f}% + 反T {stats['rev_simple_pct']:+.2f}%）")
     print(f"折合年化单利：{stats['ann_simple_pct']:+.2f}% | 单利最大回撤：{stats['max_dd_simple_pct']:+.2f}%")

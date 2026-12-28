@@ -112,6 +112,7 @@ class FusionHighAvgRefConfig:
     mkt_filter_mode: str = "proj_rising"  # "proj_rising" | "not_shrinking_hard" | "none"
     mkt_filter_th: float = 0.0
     vwap_prox: float = 0.002
+    use_prox3: bool = True        # True: 要求近 3 分钟最低价贴近均价线（原版；个股推荐保留）；False: 去贴线
     max_vwap_dist: float = 0.015
     anti_knife: bool = True
     session_start_bar: int = 14  # 09:45
@@ -284,7 +285,9 @@ def compute_entry_matrix(fc: MarketFeatureCache, cfg: FusionHighAvgRefConfig) ->
         raise ValueError(f"未知的 mkt_filter_mode: {cfg.mkt_filter_mode}")
 
     p, vw = fc.adj_price, fc.adj_vwap
-    vwap_ok = (p > vw) & (fc.p_min3_prev <= vw * (1.0 + cfg.vwap_prox)) & (p <= vw * (1.0 + cfg.max_vwap_dist))
+    vwap_ok = (p > vw) & (p <= vw * (1.0 + cfg.max_vwap_dist))
+    if cfg.use_prox3:
+        vwap_ok &= fc.p_min3_prev <= vw * (1.0 + cfg.vwap_prox)
     mom_ok = (np.isfinite(fc.p_ret5) & (fc.p_ret5 > 0.0)) if cfg.anti_knife else np.ones_like(vwap_ok)
 
     sig = etf_s2e & mkt_ok & vwap_ok & mom_ok
@@ -758,7 +761,51 @@ def run_self_test() -> None:
     assert st["cum_simple_pct"] == exp_simple
     assert st["n_trades"] == 1
 
-    print("[SELF-TEST PASSED] 因果t+1、d1_grace=15、硬止损、d2_grace=10、涨跌停拦截顺延与纯单利统计全部通过。")
+    # 7) 测试 3 分钟贴线开关（use_prox3）与 +1.5% 乖离上限
+    def _make_noprox_cache(bar30_price: float) -> MarketFeatureCache:
+        n_days = 15
+        dates = [f"2026-01-{i + 1:02d}" for i in range(n_days)]
+        mkt_amt = np.full((n_days, 240), 5e9, dtype=np.float64)
+        idx_p = np.full((n_days, 240), 100.0, dtype=np.float64)
+        idx_pc = np.full(n_days, 100.0, dtype=np.float64)
+        tradable = np.ones(n_days, dtype=bool)
+        price = np.full((n_days, 240), 1.000, dtype=np.float64)
+        vwap = np.full((n_days, 240), 1.000, dtype=np.float64)
+        pc = np.full(n_days, 1.000, dtype=np.float64)
+        amt = np.full((n_days, 240), 1e7, dtype=np.float64)
+        amt[d, 15:28] = 0.5e7
+        amt[d, 26:31] = 2.0e7
+        mkt_amt[d, 26:31] = 9e9
+        price[d, 20:30] = 1.006  # t=27..29 动量为 0 不抢跑，t=30 时 p_min3_prev=1.006 > 1.002 * vwap(1.000)
+        price[d, 30:] = bar30_price
+        return MarketFeatureCache(
+            dates=dates,
+            eval_start_idx=d,
+            mkt_amt=mkt_amt,
+            csi1000_price=idx_p,
+            csi1000_prev_close=idx_pc,
+            sse50_price=idx_p,
+            sse50_prev_close=idx_pc,
+            tradable=tradable,
+            raw_price=price.copy(),
+            tdx_prev_close=pc,
+            adj_price=price,
+            adj_vwap=vwap,
+            adj_prev_close=pc,
+            amt=amt,
+            asset_type="cyb_etf",
+        )
+
+    fc_np = _make_noprox_cache(1.010)
+    res_prox_on = run_backtest(fc_np, FusionHighAvgRefConfig(), return_trades=True)
+    assert len(res_prox_on["trades"]) == 0, f"默认 use_prox3=True 应拦截未贴线突破，实际 {res_prox_on['trades']}"
+    res_prox_off = run_backtest(fc_np, FusionHighAvgRefConfig(use_prox3=False), return_trades=True)
+    assert len(res_prox_off["trades"]) == 1 and res_prox_off["trades"][0]["entry_bar"] == 31, res_prox_off["trades"]
+    fc_np_far = _make_noprox_cache(1.020)
+    res_prox_far = run_backtest(fc_np_far, FusionHighAvgRefConfig(use_prox3=False), return_trades=True)
+    assert len(res_prox_far["trades"]) == 0, f"超出 +1.5% 乖离上限仍应拦截，实际 {res_prox_far['trades']}"
+
+    print("[SELF-TEST PASSED] 因果t+1、d1_grace=15、硬止损、d2_grace=10、涨跌停拦截顺延、纯单利统计与3分钟贴线开关全部通过。")
 
 
 def main() -> None:
@@ -769,6 +816,7 @@ def main() -> None:
     parser.add_argument("--asset-type", choices=("cyb_etf", "sh_main"), default="cyb_etf", help="涨跌停板制度")
     parser.add_argument("--cost-mode", choices=("fixed", "stock_real_hist"), default="fixed", help="成本口径")
     parser.add_argument("--cost-rt", type=float, default=0.0004, help="固定双边成本比例（ETF 默认 0.0004）")
+    parser.add_argument("--no-prox3", action="store_true", help="去掉近 3 分钟贴近均价线条件（个股不推荐，见文档）")
     parser.add_argument("--export-csv", type=Path, help="可选：导出成交明细 CSV 路径")
     parser.add_argument("--json", action="store_true", help="以 JSON 格式输出摘要")
     args = parser.parse_args()
@@ -780,7 +828,7 @@ def main() -> None:
     if not args.npz or not args.asset_key:
         parser.error("未指定 --self-test 时必须同时提供 --npz 与 --asset-key")
 
-    cfg = FusionHighAvgRefConfig(cost_mode=args.cost_mode, cost_rt=args.cost_rt)
+    cfg = FusionHighAvgRefConfig(cost_mode=args.cost_mode, cost_rt=args.cost_rt, use_prox3=not args.no_prox3)
     fc = load_cache_from_npz(args.npz, args.asset_key, args.asset_type)
     res = run_backtest(fc, cfg, return_trades=True)
     stats = summarize_simple_performance(res["daily_pnl"], res["trades"], res["dates_eval"])
@@ -794,7 +842,8 @@ def main() -> None:
         print(json.dumps(stats, ensure_ascii=False, indent=2))
         return
 
-    print(f"=== {cfg.name} 回测摘要（固定本金纯单利，{args.asset_key}） ===")
+    prox_label = "" if cfg.use_prox3 else "（去3m贴线）"
+    print(f"=== {cfg.name}{prox_label} 回测摘要（固定本金纯单利，{args.asset_key}） ===")
     print(f"区间：{stats['eval_start']} ~ {stats['eval_end']}（{stats['eval_days']} 个交易日）")
     print(f"单利累计收益：{stats['cum_simple_pct']:+.2f}%（固定 10 万净赚 {stats['profit_wan_per_10w']:+.2f} 万元）")
     print(f"折合年化单利：{stats['ann_simple_pct']:+.2f}% | 单利最大回撤：{stats['max_dd_simple_pct']:+.2f}%")
