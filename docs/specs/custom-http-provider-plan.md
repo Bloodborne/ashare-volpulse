@@ -1,7 +1,7 @@
 # 自定义 HTTP 数据源（Custom HTTP Provider）分阶段实施计划
 
 > **关联文档**：
-> - 对外协议契约：[`docs/CUSTOM_PROVIDER_SPEC.md`](../CUSTOM_PROVIDER_SPEC.md)
+> - 对外协议契约：[`docs/CUSTOM_PROVIDER.md`](../CUSTOM_PROVIDER.md)
 > - 应用功能规格：[`docs/specs/custom-http-provider.md`](custom-http-provider.md)
 > - 所在分支：`feat/custom-http-provider`
 >
@@ -84,7 +84,7 @@
 
 ## Step 3：`CustomHttpProvider` 适配器实现
 
-**目标**：严格按 [`docs/CUSTOM_PROVIDER_SPEC.md`](../CUSTOM_PROVIDER_SPEC.md) 实现高鲁棒、零副作用的 HTTP 适配器。
+**目标**：严格按 [`docs/CUSTOM_PROVIDER.md`](../CUSTOM_PROVIDER.md) 实现高鲁棒、零副作用的 HTTP 适配器。
 
 ### 改动清单
 1. **新建 `src/main/providers/customHttpProvider.ts`**（并从 `src/main/providers/index.ts` 导出）：
@@ -171,7 +171,7 @@
    - 统一处理 `ProviderId === 'custom'` 的展示文案：优先展示用户配置的 `displayName`（缺省 `自定义源`）；
    - 处理 `CalendarSource === 'custom'` 的日历来源提示文案（如 `自定义源交易日历`）。
 4. **文档同步**：
-   - 在 `README.md` 与 `docs/DATA_SOURCES.md` 补充指向 [`docs/CUSTOM_PROVIDER_SPEC.md`](../CUSTOM_PROVIDER_SPEC.md) 的简要入口说明（不混入任何私有券商细节）。
+   - 在 `README.md` 与 `docs/DATA_SOURCES.md` 补充指向 [`docs/CUSTOM_PROVIDER.md`](../CUSTOM_PROVIDER.md) 的简要入口说明（不混入任何私有券商细节）。
 
 ### 单元测试与最终验收门禁
 - 扩展渲染层设置页测试（`tests/renderer/settingsSubpages.test.tsx` 或新建 `customProviderSection.test.tsx`）：

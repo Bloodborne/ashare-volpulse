@@ -4,7 +4,7 @@ import type { IntradayBarRow, QuoteSnapshot } from './types';
 export type { CybScopeGroup };
 
 /**
- * 创业板指（399006.SZ）口径分组（docs/DATA_SOURCES.md §2.2 & docs/CUSTOM_PROVIDER_SPEC.md）：
+ * 创业板指（399006.SZ）口径分组（docs/DATA_SOURCES.md §2.2 & docs/CUSTOM_PROVIDER.md）：
  * - 腾讯与新浪口径 100% 一致（创业板全市场股票）
  * - 东财与同花顺口径一致（含扩展统计口径，较腾讯/新浪高约 +1.13%）
  * - 自定义 HTTP 数据源默认独立口径组 'custom'，也可按配置显式映射至 tx_sina / em_hithink

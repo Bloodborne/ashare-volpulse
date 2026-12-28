@@ -122,7 +122,7 @@ function buildUtcDateOffset(baseDateStr: string, offsetDays: number): string {
 }
 
 /**
- * 通用自定义 HTTP 数据源适配器（严格遵循 docs/CUSTOM_PROVIDER_SPEC.md v1）。
+ * 通用自定义 HTTP 数据源适配器（严格遵循 docs/CUSTOM_PROVIDER.md v1）。
  * - 所有请求仅通过 HTTP GET 发送 UTF-8 JSON，携带 X-Volpulse-Protocol: 1 与可选 Bearer Token；
  * - 边界层执行严格 Schema 与数值校验，绝不将非法/缺失数据补零或泄露凭据至错误消息。
  */

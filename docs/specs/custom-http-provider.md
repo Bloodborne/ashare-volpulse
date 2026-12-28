@@ -5,7 +5,7 @@
 当前 `ashare-volpulse` 内置了免费公开行情源（腾讯、新浪、东财）与同花顺 Fuyao 辅助源，能够满足开箱即用的看盘需求；但部分具备自有行情通道（如券商本地网关桥接、量化终端数据服务、自建行情库或私有代理）的用户希望无缝接入自有数据源，同时不修改开源客户端源码、不维护分叉分支。
 
 完成后，应用将在开源版本中原生提供**标准化的自定义 HTTP 数据源（Custom HTTP Provider）**能力（默认关闭，对未启用用户零影响）：
-- 对外提供清晰、跨语言的 HTTP JSON 协议规范（[`docs/CUSTOM_PROVIDER_SPEC.md`](../CUSTOM_PROVIDER_SPEC.md)），覆盖**实时快照、多日 1 分钟分时基线、交易日历与标的搜索**四类核心能力；
+- 对外提供清晰、跨语言的 HTTP JSON 协议规范（[`docs/CUSTOM_PROVIDER.md`](../CUSTOM_PROVIDER.md)），覆盖**实时快照、多日 1 分钟分时基线、交易日历与标的搜索**四类核心能力；
 - 在「设置 → 数据与系统」子页公开提供自定义数据源配置卡片、加密认证 Token 管理、一键连接与协议探测、以及协议文档直达入口；
 - 支持运行时保存后**无需重启热生效**，按能力声明接管主源，并在自定义源异常时自动平滑降级到内置公开源，兼顾专业用户扩展性与开源版默认稳定性。
 
@@ -65,7 +65,7 @@
 - **纯领域引擎隔离**：`src/core/` 继续保持零 Electron、DOM、文件系统与网络 IO 依赖；仅扩展 `CybScopeGroup` 纯函数支持自定义口径组。
 - **凭据安全卫生**：Token 必须经 `safeStorage` 加密落盘，严禁存入 SQLite、URL Query、日志、IPC 广播状态或错误消息；`sanitizeErrorText` 同步覆盖自定义 Token 脱敏。
 - **零 MSVC 约束**：全部使用 Node.js / Electron 原生 `fetch` 与既有 `node:sqlite`，不引入任何原生 C++ 依赖。
-- **严格符合协议规范**：客户端实现与错误语义必须与 [`docs/CUSTOM_PROVIDER_SPEC.md`](../CUSTOM_PROVIDER_SPEC.md) 逐条一致。
+- **严格符合协议规范**：客户端实现与错误语义必须与 [`docs/CUSTOM_PROVIDER.md`](../CUSTOM_PROVIDER.md) 逐条一致。
 
 ## Out of Scope
 
@@ -77,7 +77,7 @@
 ## Acceptance Criteria
 
 - **开源默认无感**：全新或升级安装后，自定义数据源默认关闭，所有既有单测与实盘/复盘链路零回归，不发出任何发往自定义源的请求。
-- **协议文档完备**：[`docs/CUSTOM_PROVIDER_SPEC.md`](../CUSTOM_PROVIDER_SPEC.md) 完整定义 `health / snapshots / intraday / calendar / search` 五个端点的请求/响应契约、单位规范、分钟轴规范、错误处理与最小参考骨架，且设置页可直接跳转打开。
+- **协议文档完备**：[`docs/CUSTOM_PROVIDER.md`](../CUSTOM_PROVIDER.md) 完整定义 `health / snapshots / intraday / calendar / search` 五个端点的请求/响应契约、单位规范、分钟轴规范、错误处理与最小参考骨架，且设置页可直接跳转打开。
 - **安全与清理闭环**：自定义认证 Token 仅经 `safeStorage` 加密存储，状态查询永不回传明文，错误文案自动脱敏，切换设置子页立即清空明文输入，且纳入卸载全量清理预览与删除。
 - **能力接管与故障转移**：
   - 启用 `snapshots + intraday + calendar + search` 并对接本地 Mock HTTP 服务时，四类能力均正确命中自定义源，状态条显示自定义简称；
