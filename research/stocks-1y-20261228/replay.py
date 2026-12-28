@@ -92,13 +92,14 @@ class Data:
         self.volume = vol
 
 
-def orders(data, mode, invalid):
-    """原引擎负责信号、互斥、每日次数及交收；过滤不足最低交易量的开仓。"""
+def orders(data, mode, invalid, *, fractional=False):
+    """原引擎负责信号、互斥、每日次数及交收。只有零碎股对照跳过申报量过滤。"""
     fc = data.fc
     # new 仅借用双向分支。涨跌停、申报单位、现金与费率都按个股核算。
     m = Market(fc, data.volume, data.kind if mode=="native" else "cyb_etf")
     floor_qty = 200 if data.code=="688361" else 100
-    affordable = data.raw*floor_qty <= CONFIG[mode][1]+1e-8
+    affordable = (np.ones_like(data.raw, dtype=bool) if fractional
+                  else data.raw*floor_qty <= CONFIG[mode][1]+1e-8)
     possible = affordable.copy()
     if invalid:
         possible[list(invalid)] = False
