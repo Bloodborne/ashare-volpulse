@@ -2,7 +2,6 @@ import { useState } from 'react';
 import {
   formatFusionPrice,
   getFusionExitReasonLabel,
-  getFusionSignalTitle,
   isFusionAlertEventType,
 } from '../../../core/fusionStrategyEngine';
 import {
@@ -17,6 +16,7 @@ import {
 import { REPLAY_ALERT_PREFIX, SIMULATED_ALERT_PREFIX } from '../../../shared/constants';
 import type { AlertDirection, AlertEventRow, ThresholdAlertMeta } from '../../../shared/types';
 import { extractAlertBaselineTag, formatClockTime, formatSignedPct } from '../utils/format';
+import { fusionAction, fusionTimeline } from '../utils/fusion';
 
 export type AlertHistoryScope = 'today' | 'all';
 
@@ -237,12 +237,8 @@ export function AlertsPanel({
             const isSim = item.message.startsWith(SIMULATED_ALERT_PREFIX);
 
             if (isFusionAlertEventType(item.eventType)) {
-              const isBuy = item.eventType === 'FUSION_BUY';
               const meta = item.fusionMeta ?? null;
-              const isRev = meta?.tradeSide === 'REV';
-              const isEntry =
-                typeof meta?.isEntry === 'boolean' ? meta.isEntry : isRev ? !isBuy : isBuy;
-              const badgeTitle = getFusionSignalTitle(meta, item.eventType);
+              const { isBuy, isRev, isEntry, short, title, simulatedFill, weight } = fusionAction(meta, item.eventType);
               return (
                 <div
                   key={item.id}
@@ -259,8 +255,9 @@ export function AlertsPanel({
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                       {!item.isRead && <span className="unread-dot" aria-label="未读" />}
                       <span className={`badge ${isBuy ? 'badge-up' : 'badge-down'}`}>
-                        {badgeTitle}
+                        {short} · {title}
                       </span>
+                      {weight && <span className="badge badge-compact badge-muted">{weight}</span>}
                       {meta?.exitReason && (
                         <span className="badge badge-compact badge-muted">
                           {getFusionExitReasonLabel(meta.exitReason)}
@@ -277,6 +274,7 @@ export function AlertsPanel({
                         {item.isRead ? '已读' : '未读'}
                       </span>
                       {isSim && <span className="badge badge-warn">模拟测试</span>}
+                      {isReplay && <span className="badge badge-warn">回放</span>}
                       <strong className="alert-row-title">
                         {item.name} ({item.symbol})
                       </strong>
@@ -302,13 +300,14 @@ export function AlertsPanel({
                   </div>
                   {meta && (
                     <div className="alert-row-meta">
-                      触发价 {formatFusionPrice(meta.triggerPrice, item.symbol)}
-                      {meta.vwap !== null ? ` · 均价 ${formatFusionPrice(meta.vwap, item.symbol)}` : ''}
-                      {meta.etfRoll5 !== null ? ` · 5m量比 ${meta.etfRoll5.toFixed(2)}x` : ''}
-                      {isEntry && meta.stopLossPrice !== null
+                      {simulatedFill && !isSim ? fusionTimeline(meta, item) : '触发价'}{' '}
+                      {formatFusionPrice(meta.triggerPrice, item.symbol)}
+                      {meta.vwap != null ? ` · 均价 ${formatFusionPrice(meta.vwap, item.symbol)}` : ''}
+                      {meta.etfRoll5 != null ? ` · 5m量比 ${meta.etfRoll5.toFixed(2)}x` : ''}
+                      {isEntry && meta.stopLossPrice != null
                         ? ` · ${isRev ? '防卖飞止损' : '止损'} ${formatFusionPrice(meta.stopLossPrice, item.symbol)}`
                         : ''}
-                      {!isEntry && meta.unrealizedPct !== null
+                      {!isEntry && meta.unrealizedPct != null
                         ? ` · ${isRev ? '反T差价' : '浮盈'} ${formatSignedPct(meta.unrealizedPct, 2)}`
                         : ''}
                     </div>

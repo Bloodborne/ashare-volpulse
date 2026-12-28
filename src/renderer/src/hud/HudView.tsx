@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import {
   formatFusionPrice,
   getFusionExitReasonLabel,
-  getFusionSignalTitle,
   isFusionAlertEventType,
 } from '../../../core/fusionStrategyEngine';
 import {
@@ -23,6 +22,7 @@ import type {
 } from '../../../shared/types';
 import { playAlertSound } from '../audio/alertSound';
 import { ZoomToast } from '../components/ZoomToast';
+import { fusionAction, fusionPositionBadge, fusionSideState } from '../utils/fusion';
 import {
   extractAlertBaselineTag,
   formatBaselineCopy,
@@ -72,21 +72,17 @@ export function resolveHudAlertPresentation(
       : '';
 
   if (isFusionAlertEventType(activeAlert.eventType)) {
-    const isBuy = activeAlert.eventType === 'FUSION_BUY';
     const meta = activeAlert.fusionMeta;
-    const isRev = meta?.tradeSide === 'REV';
-    const isEntry =
-      typeof meta?.isEntry === 'boolean' ? meta.isEntry : isRev ? !isBuy : isBuy;
-    const signalTitle = getFusionSignalTitle(meta, activeAlert.eventType);
+    const { isBuy, isRev, isEntry, title, simulatedFill, weight } = fusionAction(meta, activeAlert.eventType);
     const detail = meta
       ? isEntry
-        ? `${isRev ? '卖开' : '买'} ${formatFusionPrice(meta.triggerPrice, activeAlert.symbol)} · ${isRev ? '防卖飞' : '止损'} ${formatFusionPrice(meta.stopLossPrice, activeAlert.symbol)}`
+        ? `${formatFusionPrice(meta.triggerPrice, activeAlert.symbol)} · ${isRev ? '防卖飞' : '止损'} ${formatFusionPrice(meta.stopLossPrice, activeAlert.symbol)}`
         : `${getFusionExitReasonLabel(meta.exitReason)} ${formatFusionPrice(meta.triggerPrice, activeAlert.symbol)}`
       : activeAlert.message;
     return {
       pulseClass: isBuy ? 'pulse-surge' : 'pulse-shrink',
       bannerClass: isBuy ? 'surge' : 'shrink',
-      summaryText: `${prefix}${signalTitle} · ${activeAlert.name} · ${detail}`,
+      summaryText: [`${prefix}${simulatedFill && !activeAlert.isSimulated ? '模拟' : ''}${title}`, activeAlert.name, weight, detail].filter(Boolean).join(' · '),
     };
   }
 
@@ -643,53 +639,25 @@ export function HudContent({
                       <span className="hud-quote-turn">
                         {turnover !== null ? formatTurnover(turnover) : '降级'}
                       </span>
-                      {(() => {
-                        const fState = market?.fusion?.symbolStates[item.symbol.toUpperCase()];
-                        if (!fState || !fState.enabled) return null;
-                        if (fState.inPosition) {
-                          const isRev = fState.positionSide === 'REV';
-                          const pnlText =
-                            fState.unrealizedPct !== null
-                              ? formatSignedPct(fState.unrealizedPct, 1)
-                              : '';
-                          return (
-                            <span
-                              className="badge badge-compact fusion-badge-hold"
-                              title={`${isRev ? 'ETF反T空底仓' : '正T持仓'} D${fState.holdTradingDays} · 入场 ${fState.entryPrice ?? '—'} · ${isRev ? '防卖飞' : '止损'} ${fState.stopLossPrice ?? '—'}`}
-                            >
-                              {isRev ? '反T' : '正T'}{pnlText || '持仓'}
-                            </span>
-                          );
-                        }
-                        if (fState.pendingExitReason) {
-                          const isRevBlock = fState.pendingExitReason.startsWith('REV_');
-                          return (
-                            <span
-                              className="badge badge-compact badge-warn"
-                              title={isRevBlock ? '涨停封板，开板顺延买回' : '跌停封板，开板顺延卖出'}
-                            >
-                              T顺延
-                            </span>
-                          );
-                        }
-                        if (fState.strategyId === 'etf_dual_t_mutex' && fState.availShares === 0) {
-                          return (
-                            <span
-                              className="badge badge-compact badge-muted"
-                              title="今日已完成 T 平仓，份额按 A 股 T+1 冻结"
-                            >
-                              T冻
-                            </span>
-                          );
-                        }
-                        return null;
-                      })()}
                       <span
                         className={`badge badge-compact ${statusBadge.badgeClass}`}
                         title={statusBadge.title}
                       >
                         {statusBadge.label}
                       </span>
+                      <div className="hud-fusion-positions">
+                        {(['FWD', 'REV'] as const).map((side) => {
+                          const live = market?.fusion?.symbolStates[item.symbol.toUpperCase()];
+                          const leg = fusionSideState(live, side);
+                          if (!leg?.enabled || !(leg.inPosition || leg.pendingExitReason || leg.availShares === 0)) return null;
+                          const badge = fusionPositionBadge(leg, side, item.symbol);
+                          return (
+                            <span key={side} className={`badge badge-compact ${badge.tone}`} title={badge.title}>
+                              {badge.text}
+                            </span>
+                          );
+                        })}
+                      </div>
                     </div>
                   );
                 })

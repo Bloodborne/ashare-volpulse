@@ -103,6 +103,8 @@ export interface DashboardStateBuilderOptions {
 }
 
 export interface DashboardBuildContext {
+  /** 从连续交易切到午休或盘后时的最后一次实时行情。 */
+  justClosedSession?: boolean;
   mode: CollectorMode;
   phase: MarketPhase;
   nowMs: number;
@@ -196,10 +198,12 @@ export class DashboardStateBuilder {
     this.fusionEngine.updateConfig(next);
   }
 
-  clearFusionPosition(symbol: string, nowMs: number): FusionPositionRow {
-    const next = this.fusionEngine.clearPosition(symbol, nowMs);
+  clearFusionPosition(symbol: string, nowMs: number, side?: 'FWD' | 'REV'): FusionPositionRow {
+    const next = this.fusionEngine.clearPosition(symbol, nowMs, side);
     if (!this.isStopped()) {
-      this.db.upsertFusionPosition(next);
+      for (const row of this.fusionEngine.getPositions()) {
+        if (row.symbol === next.symbol && (!side || row.side === side)) this.db.upsertFusionPosition(row);
+      }
     }
     return next;
   }
@@ -456,49 +460,57 @@ export class DashboardStateBuilder {
 
     // 5. 评估 Fusion 做 T 实时策略（仅自选股，依赖两市 000001.SH + 399106.SZ 及中证1000/上证50）
     const fusionConfig = this.fusionEngine.getConfig();
-    const csi1000Snap = this.store.latestSnapshots.get('000852.SH') ?? null;
-    const sse50Snap = this.store.latestSnapshots.get('000016.SH') ?? null;
-    const csi1000Pct =
-      csi1000Snap && (!ctx.displayTradeDate || csi1000Snap.tradeDate === ctx.displayTradeDate)
-        ? csi1000Snap.changePct
-        : null;
-    const sse50Pct =
-      sse50Snap && (!ctx.displayTradeDate || sse50Snap.tradeDate === ctx.displayTradeDate)
-        ? sse50Snap.changePct
-        : null;
+    // 午休/收盘后看板进入 REPLAY，仅切段当次的终态快照可推进实时持仓。
+    const closing = ctx.justClosedSession === true &&
+      (ctx.phase === 'LUNCH_BREAK' || ctx.phase === 'POST_MARKET') &&
+      ctx.failoverStatus.consecutiveFailures === 0 && ctx.failoverStatus.lastUpdatedAt !== null &&
+      ctx.nowMs - ctx.failoverStatus.lastUpdatedAt <= 15_000;
+    const fusionContext = closing ? { ...ctx, mode: 'LIVE' as const } : ctx;
     const marketProfile = this.getPredictionProfile(MARKET_TOTAL_SYMBOL, ctx.displayTradeDate);
-    const marketBaseline5d =
-      this.getMultiDayBaseline?.(MARKET_TOTAL_SYMBOL, ctx.displayTradeDate) ?? null;
-    const lastClosedMarketBar =
-      marketTotal.todaySeries.length > 0
-        ? marketTotal.todaySeries[marketTotal.todaySeries.length - 1]
-        : null;
-    const marketContext = computeMarketFusionContext({
-      todayBars: marketTotal.todaySeries,
-      prevBars: marketTotal.prevSeries,
-      prevFullDayTurnover: marketTotal.prevFullDayTurnover,
-      predictionProfile: marketProfile,
-      baseline5dBars: marketBaseline5d?.bars ?? null,
-      csi1000ChangePct: csi1000Pct,
-      sse50ChangePct: sse50Pct,
-      minuteIndex: lastClosedMarketBar?.minuteIndex ?? null,
-      currentTodayCumTurnover: lastClosedMarketBar?.cumTurnover ?? null,
-      config: fusionConfig,
-    });
+    const marketBaseline5d = this.getMultiDayBaseline?.(MARKET_TOTAL_SYMBOL, ctx.displayTradeDate);
+    const indexPct = (symbol: string, t: number): number | null => {
+      const snap = this.store.latestSnapshots.get(symbol);
+      const closingPrice = this.store.todayBars.get(symbol)?.find((b) => b.minuteIndex === t)?.price;
+      const prevClose = snap?.tradeDate === ctx.displayTradeDate ? snap.prevClose : null;
+      if (!closingPrice || !prevClose || prevClose <= 0) return null;
+      return (closingPrice / prevClose - 1) * 100;
+    };
+    // 两市、大小盘和标的都取同一根闭合分钟，避免把下一分钟的实时涨幅带入信号。
+    const contexts = new Map<number, ReturnType<typeof computeMarketFusionContext>>();
+    const marketAt = (t: number) => {
+      const cached = contexts.get(t);
+      if (cached) return cached;
+      const context = computeMarketFusionContext({
+        todayBars: marketTotal.todaySeries,
+        prevBars: marketTotal.prevSeries,
+        prevFullDayTurnover: marketTotal.prevFullDayTurnover,
+        predictionProfile: marketProfile,
+        baseline5dBars: marketBaseline5d?.bars ?? null,
+        csi1000ChangePct: indexPct('000852.SH', t),
+        sse50ChangePct: indexPct('000016.SH', t),
+        minuteIndex: t,
+        currentTodayCumTurnover: null,
+        config: fusionConfig,
+      });
+      contexts.set(t, context);
+      return context;
+    };
+    const marketContext = marketAt(marketTotal.todaySeries.at(-1)?.minuteIndex ?? -1);
 
     const fusionSymbols: FusionSymbolEvaluationInput[] = watchlist.map((symbolState) => {
       const cfgItem = ctx.watchlistItems.find(
         (item) => item.symbol.trim().toUpperCase() === symbolState.symbol.trim().toUpperCase()
       );
       const snap = symbolState.quote;
+      const snapMinute = snap && resolveSnapshotMinute(snap.timestampMs);
       const snapshotValid =
-        ctx.mode === 'LIVE' &&
+        fusionContext.mode === 'LIVE' &&
         snap !== null &&
+        (!closing || (snapMinute?.elapsedSeconds === 60 &&
+          snapMinute.minuteIndex === (ctx.phase === 'LUNCH_BREAK' ? 119 : 239))) &&
+        ctx.nowMs - snap.timestampMs <= Math.max(UPSTREAM_SNAPSHOT_STALE_MIN_MS, ctx.failoverStatus.effectiveIntervalSec * 4000) &&
         (!ctx.displayTradeDate || snap.tradeDate === ctx.displayTradeDate);
-      const minuteIndex =
-        snap !== null
-          ? (resolveSnapshotMinute(snap.timestampMs)?.minuteIndex ?? currentMinuteIndex)
-          : currentMinuteIndex;
+      const minuteIndex = snapMinute?.minuteIndex ?? currentMinuteIndex;
 
       // 仅传递完整已闭合分钟序列（绝不把 3 秒未闭合残缺成交额塞入 todayBars，避免拉低 etf_roll5）
       const todayBars: FusionBarPoint[] = symbolState.todaySeries.map((b) => ({
@@ -524,11 +536,12 @@ export class DashboardStateBuilder {
     });
 
     const fusionResult = this.fusionEngine.evaluate({
-      mode: ctx.mode,
+      mode: fusionContext.mode,
+      marketAt,
       phase: ctx.phase,
       tradeDate: ctx.displayTradeDate,
       timestampMs: ctx.nowMs,
-      globalStale: stale,
+      globalStale: closing ? this.isLiveSnapshotStale(fusionContext) : stale,
       marketContext,
       symbols: fusionSymbols,
     });

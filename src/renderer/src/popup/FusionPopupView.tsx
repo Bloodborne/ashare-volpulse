@@ -2,11 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import {
   formatFusionPrice,
   getFusionExitReasonLabel,
-  getFusionSignalTitle,
 } from '../../../core/fusionStrategyEngine';
 import { DEFAULT_FUSION_POPUP_DURATION_MS } from '../../../shared/constants';
 import type { AlertDispatchPayload } from '../../../shared/types';
 import { formatClockTime, formatSignedPct } from '../utils/format';
+import { fusionAction, fusionTimeline } from '../utils/fusion';
 
 /**
  * Fusion 做 T 实时置顶提醒弹窗（无边框透明、不抢键盘焦点，区分正 T 买卖与 ETF 反 T 卖开/买回）
@@ -75,13 +75,12 @@ export function FusionPopupView() {
   }
 
   const meta = current.fusionMeta ?? null;
-  const isBuy = current.eventType === 'FUSION_BUY';
-  const isRev = meta?.tradeSide === 'REV';
-  const isEntry =
-    typeof meta?.isEntry === 'boolean' ? meta.isEntry : isRev ? !isBuy : isBuy;
+  const { isBuy, isRev, side, isEntry, title, simulatedFill, weight } = fusionAction(
+    meta,
+    current.eventType === 'FUSION_BUY' ? 'FUSION_BUY' : 'FUSION_SELL'
+  );
   const toneClass = isBuy ? 'fusion-popup-buy' : 'fusion-popup-sell';
-  const pillText = isRev ? (isEntry ? '反卖' : '反买') : isEntry ? '正买' : '正卖';
-  const actionText = getFusionSignalTitle(meta, current.eventType ?? 'FUSION_SELL');
+  const timeline = simulatedFill && !current.isSimulated && meta ? fusionTimeline(meta, current) : '';
   const priceText = meta ? formatFusionPrice(meta.triggerPrice, current.symbol) : '—';
   const vwapText =
     meta && meta.vwap !== null ? formatFusionPrice(meta.vwap, current.symbol) : '—';
@@ -89,10 +88,11 @@ export function FusionPopupView() {
     meta && meta.stopLossPrice !== null
       ? formatFusionPrice(meta.stopLossPrice, current.symbol)
       : '—';
-  const rollText = meta && meta.etfRoll5 !== null ? `${meta.etfRoll5.toFixed(2)}x` : '—';
+  const rollText = meta?.etfRoll5 != null ? `${meta.etfRoll5.toFixed(2)}x` : '—';
   const spreadText =
     meta && meta.spreadPct !== null ? formatSignedPct(meta.spreadPct, 2) : '—';
-  const reasonLabel = meta ? getFusionExitReasonLabel(meta.exitReason) : '';
+  const reasonLabel = meta?.exitReason ? getFusionExitReasonLabel(meta.exitReason) : '';
+  const summary = meta?.ruleSummary || current.message;
 
   const metricLabel = isEntry
     ? isRev
@@ -122,8 +122,8 @@ export function FusionPopupView() {
   };
 
   const handlePrimaryConfirm = () => {
-    if (shouldClearOnAction && !current.isSimulated) {
-      void window.api.clearFusionPosition(current.symbol);
+    if (shouldClearOnAction && !current.isSimulated && !current.isReplay) {
+      void window.api.clearFusionPosition(current.symbol, side);
     }
     void window.api.dismissFusionPopup(current.id);
   };
@@ -142,10 +142,11 @@ export function FusionPopupView() {
         <header className="fusion-popup-header">
           <div className="fusion-popup-title-row">
             <span className={`fusion-popup-pill ${isBuy ? 'buy' : 'sell'}`}>
-              {pillText}
+              {isBuy ? 'B' : 'S'}{isEntry ? '开' : '平'}
             </span>
-            <span className="fusion-popup-action">{actionText}</span>
+            <span className="fusion-popup-action">{title}</span>
             {current.isSimulated && <span className="fusion-popup-sim">模拟测试</span>}
+            {weight && <span className="fusion-popup-sim">{weight}</span>}
             {meta?.limitBlocked && (
               <span className="fusion-popup-warn">{isBuy ? '涨停顺延' : '跌停顺延'}</span>
             )}
@@ -204,13 +205,13 @@ export function FusionPopupView() {
             </div>
           </div>
 
-          <p className="fusion-popup-summary">
-            {isEntry
-              ? meta?.ruleSummary ?? current.message
-              : `${reasonLabel}${meta?.ruleSummary ? ` · ${meta.ruleSummary}` : ''}`}
+          <p className="fusion-popup-summary" title={summary}>
+            {reasonLabel && !summary.includes(reasonLabel) ? `${reasonLabel} · ` : ''}{summary}
           </p>
-          {meta?.invalidation && (
-            <p className="fusion-popup-invalidation">纪律：{meta.invalidation}</p>
+          {(timeline || meta?.invalidation) && (
+            <p className="fusion-popup-invalidation" title={meta?.invalidation}>
+              {timeline ? `${timeline} · 不自动下单` : meta?.invalidation}
+            </p>
           )}
         </div>
 

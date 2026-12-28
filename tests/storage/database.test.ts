@@ -771,7 +771,7 @@ describe('AppDatabase', () => {
     db2.close();
   });
 
-  it('migrates legacy fusion_positions table and persists ETF dual-T mutex/T+1 fields cleanly', () => {
+  it('migrates legacy forward-only fusion_positions and persists reverse T+1 fields', () => {
     const dbPath = createTempDbPath();
     const legacy = new DatabaseSync(dbPath);
     legacy.exec(`
@@ -813,6 +813,8 @@ describe('AppDatabase', () => {
     expect(migrated[0].availShares).toBe(1);
     expect(migrated[0].frozenShares).toBe(0);
     expect(migrated[0].revEntriesTodayCount).toBe(0);
+    expect(migrated[0].entryPrice).toBe(88.5);
+    expect(migrated[0].tracking).toBeUndefined();
 
     db.upsertFusionPosition({
       ...migrated[0],
@@ -848,5 +850,86 @@ describe('AppDatabase', () => {
     expect(etfRow?.revEntriesTodayCount).toBe(1);
     expect(etfRow?.troughSinceHigh).toBeNull();
     db.close();
+  });
+
+  it('migrates one-row positions once, retaining the active side and separating daily counts', () => {
+    const dbPath = createTempDbPath();
+    const old = new DatabaseSync(dbPath);
+    old.exec(`
+      CREATE TABLE fusion_positions (
+        symbol TEXT PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL, side TEXT NOT NULL,
+        avail_shares INTEGER, frozen_shares INTEGER, settlement_date TEXT,
+        entry_price REAL, pending_exit_reason TEXT, entries_today_date TEXT,
+        entries_today_count INTEGER, rev_entries_today_count INTEGER, updated_at INTEGER
+      );
+      INSERT INTO fusion_positions VALUES
+        ('588000.SH','科创50','OPEN','REV',0,0,'2026-12-28',1.294,'REV_STOP_LOSS','2026-12-28',1,1,100),
+        ('588170.SH','半导体','OPEN','FWD',1,1,'2026-12-28',0.703,NULL,'2026-12-28',1,1,100),
+        ('159915.SZ','创业板','CLOSED','FWD',0,1,'2026-12-28',NULL,NULL,'2026-12-28',0,1,100),
+        ('588080.SH','科创','CLOSED','FWD',0,1,'2026-12-28',NULL,NULL,'2026-12-28',0,0,100);
+    `);
+    old.close();
+
+    const db = new AppDatabase(dbPath);
+    const rows = db.getFusionPositions();
+    db.close();
+    expect(rows).toHaveLength(6);
+    for (const row of rows) {
+      expect(row.entriesTodayDate).toBe('2026-12-28');
+      expect(row.settlementDate).toBe('2026-12-28');
+      expect(row.side === 'FWD' ? row.revEntriesTodayCount : row.entriesTodayCount).toBe(0);
+    }
+    expect(rows.filter((r) => r.symbol === '588000.SH')).toMatchObject([
+      { side: 'FWD', status: 'CLOSED', entriesTodayCount: 1, entryPrice: null, pendingExitReason: null },
+      { side: 'REV', status: 'OPEN', revEntriesTodayCount: 1, entryPrice: 1.294, pendingExitReason: 'REV_STOP_LOSS' },
+    ]);
+    expect(rows.filter((r) => r.symbol === '588170.SH')).toMatchObject([
+      { side: 'FWD', status: 'OPEN', entriesTodayCount: 1, frozenShares: 1, entryPrice: 0.703 },
+      { side: 'REV', status: 'CLOSED', revEntriesTodayCount: 1, frozenShares: 0, entryPrice: null },
+    ]);
+    // 旧引擎回补后会把方向重置为 FWD。隔日回补时当日开仓次数已经清零。
+    expect(rows.filter((r) => r.symbol === '159915.SZ' || r.symbol === '588080.SH')).toMatchObject([
+      { side: 'REV', availShares: 0, frozenShares: 1, revEntriesTodayCount: 1 },
+      { side: 'REV', availShares: 0, frozenShares: 1, revEntriesTodayCount: 0 },
+    ]);
+    const reopened = new AppDatabase(dbPath);
+    expect(reopened.getFusionPositions()).toEqual(rows);
+    reopened.close();
+  });
+
+  it('stores, updates and deletes both sides independently with their pending orders and clocks', () => {
+    const dbPath = createTempDbPath();
+    const init = new AppDatabase(dbPath);
+    init.close();
+    const seed = new DatabaseSync(dbPath);
+    seed.exec(`
+      INSERT INTO fusion_positions (symbol, name, status, side, entry_price, updated_at)
+      VALUES ('588000.SH', '科创50', 'OPEN', 'FWD', 1.308, 1)
+    `);
+    seed.close();
+    const db = new AppDatabase(dbPath);
+    const [base] = db.getFusionPositions();
+    const forward = {
+      ...base, frozenShares: 1,
+      tracking: { peak: 1.31, peakAt: 60, retraces: 2, shrinkExit: { date: '2026-12-28', minute: 70 } },
+    };
+    const reverse = {
+      ...base, side: 'REV' as const, entryPrice: 1.294, availShares: 0,
+      tracking: { peak: 1.281, peakAt: 172, exit: { date: '2026-12-28', minute: 191 } },
+    };
+    db.upsertFusionPosition(forward);
+    db.upsertFusionPosition(reverse);
+    db.close();
+    const reopened = new AppDatabase(dbPath);
+    expect(reopened.getFusionPositions()).toEqual([forward, reverse]);
+    reopened.upsertFusionPosition({ ...reverse, tracking: undefined });
+    expect(reopened.getFusionPositions()).toEqual([forward, { ...reverse, tracking: undefined }]);
+    expect(reopened.deleteFusionPosition(' 588000.sh ', 'REV')).toBe(true);
+    expect(reopened.deleteFusionPosition('588000.SH', 'REV')).toBe(false);
+    expect(reopened.getFusionPositions()).toEqual([forward]);
+    reopened.upsertFusionPosition(reverse);
+    expect(reopened.deleteFusionPosition('588000.SH')).toBe(true);
+    expect(reopened.getFusionPositions()).toHaveLength(0);
+    reopened.close();
   });
 });

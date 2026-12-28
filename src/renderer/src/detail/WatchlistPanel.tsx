@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { DEFAULT_ALERT_CONFIG } from '../../../core/alertEngine';
 import { resolveFusionSymbolStrategy } from '../../../core/fusionStrategyEngine';
-import { MONITORED_INDEX_SYMBOLS, OPTIONAL_INDEX_SYMBOLS } from '../../../shared/constants';
+import { fusionPositionBadge, fusionSideState } from '../utils/fusion';
+import { isExchangeFundSymbol, MONITORED_INDEX_SYMBOLS, OPTIONAL_INDEX_SYMBOLS } from '../../../shared/constants';
 import {
   parseOptionalChangePctAboveInput,
   parseOptionalChangePctBelowInput,
@@ -162,6 +163,11 @@ export function WatchlistPanel({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [draggingSymbol, setDraggingSymbol] = useState<string | null>(null);
   const [editingDraft, setEditingDraft] = useState<ThresholdDraft | null>(null);
+  const [entryDraft, setEntryDraft] = useState<{
+    symbol: string;
+    side: FusionTradeSide;
+    price: string;
+  } | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
   const [savingModal, setSavingModal] = useState(false);
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -169,24 +175,25 @@ export function WatchlistPanel({
 
   const existingSymbols = new Set(watchlistRows.map((w) => w.symbol));
 
+  const modalOpen = editingDraft !== null || entryDraft !== null;
   // 同步模态框开关状态至主进程，并在弹窗打开时用 Esc 仅关闭弹窗而不隐藏整个详情窗口
   useEffect(() => {
-    const isOpen = editingDraft !== null;
-    onModalOpenChange?.(isOpen);
-    if (!isOpen) return;
+    onModalOpenChange?.(modalOpen);
+    if (!modalOpen) return;
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
         setEditingDraft(null);
+        setEntryDraft(null);
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => {
       window.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [editingDraft, onModalOpenChange]);
+  }, [modalOpen, onModalOpenChange]);
 
   useEffect(() => {
     return () => {
@@ -317,39 +324,34 @@ export function WatchlistPanel({
     }
   };
 
-  const handleClearFusionPos = async (symbol: string) => {
+  const handleClearFusionPos = async (symbol: string, side: FusionTradeSide) => {
     setErrorMsg(null);
     try {
-      await window.api.clearFusionPosition(symbol);
+      await window.api.clearFusionPosition(symbol, side);
       void window.api.refreshMarketNow().catch(() => {});
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     }
   };
 
-  const handleRecordFusionEntry = async (
-    symbol: string,
-    defaultPrice: number | null,
-    side: FusionTradeSide = 'FWD'
-  ) => {
-    const label = side === 'REV' ? '反T卖开价' : '正T买入价';
-    const stopNote = side === 'REV' ? '+2% 防卖飞买回' : '-2% 止损与卖出';
-    const raw = window.prompt(
-      `输入 ${symbol} 的实际 ${label}（确认后按此价格跟踪 ${stopNote} 信号）：`,
-      defaultPrice !== null && defaultPrice > 0 ? String(defaultPrice) : ''
-    );
-    if (raw === null) return;
-    const parsed = Number(raw.trim());
+  const handleRecordFusionEntry = async () => {
+    if (!entryDraft || savingModal) return;
+    const { symbol, side, price } = entryDraft;
+    const parsed = Number(price.trim());
     if (!Number.isFinite(parsed) || parsed <= 0) {
-      setErrorMsg(`请输入大于 0 的有效${label}`);
+      setModalError('请输入大于 0 的实际开仓价格');
       return;
     }
+    setSavingModal(true);
     setErrorMsg(null);
     try {
       await window.api.recordManualFusionEntry(symbol, parsed, side);
+      setEntryDraft(null);
       void window.api.refreshMarketNow().catch(() => {});
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setModalError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingModal(false);
     }
   };
 
@@ -412,13 +414,15 @@ export function WatchlistPanel({
 
   const resetThresholdsToGlobal = async () => {
     if (!editingDraft || savingModal) return;
+    const currentRow = watchlistRows.find((r) => r.symbol === editingDraft.symbol);
+    const { fusionEnabled } = parseOverride(currentRow?.customThresholdsJson ?? null);
     setSavingModal(true);
     setModalError(null);
     setErrorMsg(null);
     try {
       const next = await window.api.updateWatchlistItem({
         symbol: editingDraft.symbol,
-        customThresholds: null,
+        customThresholds: typeof fusionEnabled === 'boolean' ? { fusionEnabled } : null,
       });
       onWatchlistChanged(next);
       setEditingDraft(null);
@@ -527,13 +531,13 @@ export function WatchlistPanel({
               const pct = resolveSymbolChangePct(snap);
               const turnover = resolveSymbolTurnover(snap);
               const badge = formatVolumeState(snap?.metrics?.volumeState);
-              const hasCustom = Boolean(row.customThresholdsJson);
               const parsedOv = parseOverride(row.customThresholdsJson);
+              const hasCustom = Object.keys(parsedOv).some((key) => key !== 'fusionEnabled');
               const fusionRowEnabled =
                 typeof parsedOv.fusionEnabled === 'boolean' ? parsedOv.fusionEnabled : true;
               const fState = market?.fusion?.symbolStates[row.symbol.toUpperCase()] ?? null;
               const symStrategy = resolveFusionSymbolStrategy(row.symbol);
-              const isEtfSym = symStrategy === 'etf_dual_t_mutex';
+              const isEtfSym = isExchangeFundSymbol(row.symbol);
               const toneClass = getSignedToneClass(pct);
 
               return (
@@ -569,35 +573,11 @@ export function WatchlistPanel({
                         className="scope-tag"
                         title={
                           isEtfSym
-                            ? '适用 etf_dual_t_mutex（正反 T 单户 T+1 互斥）'
-                            : '适用 fusion_high_avg_ref（仅正 T，不含反 T）'
+                            ? 'fusion-12.28 · 正 T #4249 和反 T #258665 独立跟踪，各 30% 目标权重'
+                            : '个股保留原买入条件，只按正 T #4249 跟踪卖点'
                         }
                       >
-                        {isEtfSym ? 'ETF双T' : '个股正T'}
-                      </span>
-                    )}
-                    {fState && fState.enabled && (
-                      <span
-                        className={`badge badge-compact ${
-                          fState.inPosition ? 'fusion-badge-hold' : 'badge-flat'
-                        }`}
-                        title={`做T状态：${fState.statusHint}${
-                          fState.vwap !== null ? ` · 均价 ${formatPrice(fState.vwap, row.symbol)}` : ''
-                        }${
-                          fState.etfRoll5 !== null ? ` · 5m量比 ${fState.etfRoll5.toFixed(2)}x` : ''
-                        }${
-                          fState.inPosition && fState.stopLossPrice !== null
-                            ? ` · ${fState.positionSide === 'REV' ? '防卖飞' : '止损'} ${formatPrice(fState.stopLossPrice, row.symbol)}`
-                            : ''
-                        }`}
-                      >
-                        {fState.inPosition
-                          ? `${fState.positionSide === 'REV' ? '反T空底仓' : '正T持仓'} ${fState.unrealizedPct !== null ? formatSignedPct(fState.unrealizedPct, 2) : ''}`
-                          : isEtfSym && fState.availShares === 0
-                            ? 'T+1已冻'
-                            : fState.vwap !== null
-                              ? `均${formatPrice(fState.vwap, row.symbol)}${fState.etfRoll5 !== null ? `/${fState.etfRoll5.toFixed(1)}x` : ''}`
-                              : 'T待机'}
+                        {isEtfSym ? 'ETF 独立双 T' : '个股正 T'}
                       </span>
                     )}
                   </div>
@@ -607,7 +587,7 @@ export function WatchlistPanel({
                         className="inline-check"
                         title={
                           isEtfSym
-                            ? '单只 ETF 正反 T 互斥实时监控开关'
+                            ? '同时控制这只 ETF 的正 T 与反 T 监控，反 T 另受全局开关控制'
                             : '单只个股 Fusion 正 T 实时监控开关'
                         }
                       >
@@ -627,54 +607,6 @@ export function WatchlistPanel({
                       />
                       <span>提醒</span>
                     </label>
-                    {fState?.inPosition && (
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        title="清除该标的做 T 持仓跟踪（已平仓或未开仓）"
-                        onClick={() => void handleClearFusionPos(row.symbol)}
-                      >
-                        平仓
-                      </button>
-                    )}
-                    {symStrategy !== null && fState?.inPosition && (
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        title="手动修正当前做 T 持仓开仓均价"
-                        onClick={() =>
-                          void handleRecordFusionEntry(
-                            row.symbol,
-                            fState.entryPrice ?? price,
-                            fState.positionSide ?? 'FWD'
-                          )
-                        }
-                      >
-                        改成本
-                      </button>
-                    )}
-                    {symStrategy !== null && !fState?.inPosition && (
-                      <>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          title="手动登记实际正 T 买入价"
-                          onClick={() => void handleRecordFusionEntry(row.symbol, price, 'FWD')}
-                        >
-                          {isEtfSym ? '记正买' : '记买入'}
-                        </button>
-                        {isEtfSym && (
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            title="手动登记实际 ETF 反 T 卖开价"
-                            onClick={() => void handleRecordFusionEntry(row.symbol, price, 'REV')}
-                          >
-                            记反卖
-                          </button>
-                        )}
-                      </>
-                    )}
                     <button
                       type="button"
                       className={`btn btn-sm ${hasCustom ? 'btn-accent' : ''}`}
@@ -708,12 +640,109 @@ export function WatchlistPanel({
                       删除
                     </button>
                   </div>
+                  {symStrategy && (
+                    <div className="wl-fusion-actions">
+                      {(['FWD', 'REV'] as const).map((side) => {
+                        const rev = side === 'REV';
+                        if (rev && !isEtfSym) return null;
+                        const leg = fusionSideState(fState, side);
+                        const badge = leg && fusionPositionBadge(leg, side, row.symbol);
+                        const disabled = !fusionRowEnabled ||
+                          globalConfig?.fusionStrategy?.enabled === false ||
+                          (rev && globalConfig?.fusionStrategy?.etfReverseEnabled === false);
+                        const direction = rev ? '反T' : '正T';
+                        const entry = rev ? '反T卖开' : '正T买入';
+                        const initial = leg?.entryPrice ?? price;
+                        return (
+                          <div key={side} className="wl-fusion-leg">
+                            <span
+                              className={`badge badge-compact ${badge?.tone ?? 'badge-muted'}`}
+                              title={badge?.title}
+                            >
+                              {disabled && !leg?.inPosition
+                                ? direction + '已关闭'
+                                : badge?.text ?? direction + '待机'}
+                            </span>
+                            {leg?.inPosition && (
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                title={`仅清除${direction}跟踪，不自动下单`}
+                                onClick={() => void handleClearFusionPos(row.symbol, side)}
+                              >
+                                {direction}平仓
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              disabled={disabled && !leg?.inPosition}
+                              title={`登记或修正${entry}价，不自动下单`}
+                              onClick={() => {
+                                setModalError(null);
+                                setEntryDraft({
+                                  symbol: row.symbol,
+                                  side,
+                                  price: initial != null && initial > 0 ? String(initial) : '',
+                                });
+                              }}
+                            >
+                              {leg?.inPosition ? direction + '改成本' : '记' + entry}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               );
             })}
           </div>
         )}
       </section>
+
+      {entryDraft && (
+        <div className="modal-backdrop" onClick={() => setEntryDraft(null)}>
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="fusion-entry-label"
+            className="modal-card"
+            onClick={(event) => event.stopPropagation()}
+            onSubmit={(event) => {
+              event.preventDefault();
+              void handleRecordFusionEntry();
+            }}
+          >
+            <h3 id="fusion-entry-label" className="panel-title">
+              {entryDraft.symbol} · {entryDraft.side === 'REV' ? '反 T 卖开' : '正 T 买入'}
+            </h3>
+            <label className="form-field">
+              实际开仓均价（元）
+              <input
+                autoFocus
+                className="text-input"
+                type="number"
+                min="0"
+                step="any"
+                required
+                disabled={savingModal}
+                value={entryDraft.price}
+                onChange={(event) => {
+                  setModalError(null);
+                  setEntryDraft({ ...entryDraft, price: event.target.value });
+                }}
+              />
+            </label>
+            {modalError && <div role="alert" className="modal-error-banner">{modalError}</div>}
+            <div className="modal-footer">
+              <span className="setting-desc">仅更新本方向的开仓跟踪，不自动下单。</span>
+              <button type="button" className="btn" onClick={() => setEntryDraft(null)}>取消</button>
+              <button className="btn btn-accent" disabled={savingModal} type="submit">确认登记</button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* 单股自定义阈值弹窗 */}
       {editingDraft && (

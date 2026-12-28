@@ -12,6 +12,7 @@ import type {
   FusionAlertMeta,
   FusionExitReason,
   FusionPositionRow,
+  FusionTracking,
   FusionTradeSide,
   IntradayBarRow,
   PruneResult,
@@ -19,6 +20,17 @@ import type {
   TradingDayRow,
   WatchlistItemRow,
 } from '../../shared/types';
+
+function readFusionTracking(json: string | null): FusionTracking | undefined {
+  if (!json) return undefined;
+  try {
+    const value: unknown = JSON.parse(json);
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value as FusionTracking;
+  } catch {
+    // 跟踪信息损坏时仍需恢复持仓、交收数量和当日次数。
+  }
+  return undefined;
+}
 
 /**
  * 基于 Electron / Node 内置 node:sqlite (DatabaseSync) 的本地 SQLite 持久层。
@@ -117,9 +129,11 @@ export class AppDatabase {
         key TEXT PRIMARY KEY,
         value_json TEXT NOT NULL
       );
+    `);
 
+    const createFusionTable = `
       CREATE TABLE IF NOT EXISTS fusion_positions (
-        symbol TEXT PRIMARY KEY,
+        symbol TEXT NOT NULL,
         name TEXT NOT NULL,
         status TEXT NOT NULL DEFAULT 'CLOSED',
         side TEXT NOT NULL DEFAULT 'FWD',
@@ -158,9 +172,12 @@ export class AppDatabase {
         entries_today_date TEXT,
         entries_today_count INTEGER NOT NULL DEFAULT 0,
         rev_entries_today_count INTEGER NOT NULL DEFAULT 0,
-        updated_at INTEGER NOT NULL
+        tracking_json TEXT,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (symbol, side)
       );
-    `);
+    `;
+    this.db.exec(createFusionTable);
 
     // 兼容旧版数据库平滑幂等迁移：
     // 放宽 alert_events.direction / slope / window_multiple / cum_ratio 为可空，
@@ -271,33 +288,47 @@ export class AppDatabase {
       `);
     }
 
-    // 兼容旧版 fusion_positions 表平滑幂等补列（ETF 双 T 互斥与 T+1 交收字段）
+    // 旧版按标的合并存储。一次事务内保留原仓位，并将开仓次数拆至各自方向。
     const fusionColumns = this.db.prepare('PRAGMA table_info(fusion_positions)').all() as Array<{
       name: string;
+      pk: number;
     }>;
     const fusionColNames = new Set(fusionColumns.map((col) => col.name));
-    const fusionExtraColumns: ReadonlyArray<readonly [string, string]> = [
-      ['side', "TEXT NOT NULL DEFAULT 'FWD'"],
-      ['avail_shares', 'INTEGER NOT NULL DEFAULT 1'],
-      ['frozen_shares', 'INTEGER NOT NULL DEFAULT 0'],
-      ['settlement_date', 'TEXT'],
-      ['entry_day_min_price', 'REAL'],
-      ['ref_low', 'REAL'],
-      ['seen_bounce', 'INTEGER NOT NULL DEFAULT 0'],
-      ['peak_since_low', 'REAL'],
-      ['in_dip_retest', 'INTEGER NOT NULL DEFAULT 0'],
-      ['retest_start_minute_index', 'INTEGER'],
-      ['retest_min_price', 'REAL'],
-      ['retest_vol_sum', 'REAL NOT NULL DEFAULT 0'],
-      ['retest_vol_count', 'INTEGER NOT NULL DEFAULT 0'],
-      ['seen_below_vwap', 'INTEGER NOT NULL DEFAULT 0'],
-      ['above_vwap_count', 'INTEGER NOT NULL DEFAULT 0'],
-      ['rev_entries_today_count', 'INTEGER NOT NULL DEFAULT 0'],
-    ];
-    for (const [colName, colDef] of fusionExtraColumns) {
-      if (!fusionColNames.has(colName)) {
-        this.db.exec(`ALTER TABLE fusion_positions ADD COLUMN ${colName} ${colDef};`);
-      }
+    if (!fusionColumns.some((col) => col.name === 'side' && col.pk === 2)) {
+      this.runInTransaction(() => {
+        this.db.exec('ALTER TABLE fusion_positions RENAME TO fusion_positions_legacy;');
+        this.db.exec(createFusionTable);
+        // 列名仅来自上面创建的目标表。早期正 T 单向表缺少的列使用新表默认值。
+        const target = this.db.prepare('PRAGMA table_info(fusion_positions)').all();
+        const columns = target.map((col) => String(col.name)).filter((name) => fusionColNames.has(name));
+        const names = columns.join(', ');
+        this.db.exec(`
+          INSERT INTO fusion_positions (${names}) SELECT ${names} FROM fusion_positions_legacy;
+
+          -- 旧版反 T 回补后重置为 CLOSED/FWD。隔夜回补时两边当日开仓次数都可能为零。
+          UPDATE fusion_positions SET side = 'REV'
+          WHERE status = 'CLOSED' AND side = 'FWD' AND entries_today_count = 0
+            AND (rev_entries_today_count > 0 OR frozen_shares > 0);
+
+          -- 另一方向只继承自己的次数和评估进度，不复制持仓、冻结份额或待成交指令。
+          INSERT INTO fusion_positions (
+            symbol, name, side, settlement_date, last_eval_date, last_eval_minute_index,
+            entries_today_date, entries_today_count, rev_entries_today_count, updated_at
+          )
+          SELECT symbol, name, CASE side WHEN 'REV' THEN 'FWD' ELSE 'REV' END,
+                 settlement_date, last_eval_date, last_eval_minute_index, entries_today_date,
+                 CASE WHEN side = 'REV' THEN entries_today_count ELSE 0 END,
+                 CASE WHEN side = 'FWD' THEN rev_entries_today_count ELSE 0 END, updated_at
+          FROM fusion_positions
+          WHERE (side = 'REV' AND entries_today_count > 0)
+             OR (side = 'FWD' AND rev_entries_today_count > 0);
+          UPDATE fusion_positions SET entries_today_count = 0 WHERE side = 'REV';
+          UPDATE fusion_positions SET rev_entries_today_count = 0 WHERE side = 'FWD';
+          DROP TABLE fusion_positions_legacy;
+        `);
+      });
+    } else if (!fusionColNames.has('tracking_json')) {
+      this.db.exec('ALTER TABLE fusion_positions ADD COLUMN tracking_json TEXT;');
     }
 
     // 兼容旧版数据库平滑迁移：允许 intraday_bars.bar_turnover 为 NULL（跨缺口未知增量不补零、不伪造）
@@ -808,9 +839,9 @@ export class AppDatabase {
                 ref_low, seen_bounce, peak_since_low, in_dip_retest, retest_start_minute_index,
                 retest_min_price, retest_vol_sum, retest_vol_count, seen_below_vwap, above_vwap_count,
                 pending_exit_reason, entries_today_date, entries_today_count, rev_entries_today_count,
-                updated_at
+                tracking_json, updated_at
          FROM fusion_positions
-         ORDER BY updated_at DESC, symbol ASC`
+         ORDER BY updated_at DESC, symbol ASC, side ASC`
       )
       .all() as Array<{
       symbol: string;
@@ -852,6 +883,7 @@ export class AppDatabase {
       entries_today_date: string | null;
       entries_today_count: number;
       rev_entries_today_count: number | null;
+      tracking_json: string | null;
       updated_at: number;
     }>;
 
@@ -895,6 +927,7 @@ export class AppDatabase {
       entriesTodayDate: r.entries_today_date,
       entriesTodayCount: r.entries_today_count,
       revEntriesTodayCount: r.rev_entries_today_count ?? 0,
+      tracking: readFusionTracking(r.tracking_json),
       updatedAt: r.updated_at,
     }));
   }
@@ -914,13 +947,12 @@ export class AppDatabase {
            ref_low, seen_bounce, peak_since_low, in_dip_retest, retest_start_minute_index,
            retest_min_price, retest_vol_sum, retest_vol_count, seen_below_vwap, above_vwap_count,
            pending_exit_reason, entries_today_date, entries_today_count, rev_entries_today_count,
-           updated_at
+           tracking_json, updated_at
          )
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(symbol) DO UPDATE SET
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(symbol, side) DO UPDATE SET
            name = excluded.name,
            status = excluded.status,
-           side = excluded.side,
            avail_shares = excluded.avail_shares,
            frozen_shares = excluded.frozen_shares,
            settlement_date = excluded.settlement_date,
@@ -956,6 +988,7 @@ export class AppDatabase {
            entries_today_date = excluded.entries_today_date,
            entries_today_count = excluded.entries_today_count,
            rev_entries_today_count = excluded.rev_entries_today_count,
+           tracking_json = excluded.tracking_json,
            updated_at = excluded.updated_at`
       )
       .run(
@@ -998,14 +1031,16 @@ export class AppDatabase {
         row.entriesTodayDate,
         row.entriesTodayCount,
         row.revEntriesTodayCount,
+        row.tracking ? JSON.stringify(row.tracking) : null,
         row.updatedAt
       );
   }
 
-  deleteFusionPosition(symbol: string): boolean {
-    const result = this.db
-      .prepare('DELETE FROM fusion_positions WHERE symbol = ?')
-      .run(symbol.trim().toUpperCase());
+  deleteFusionPosition(symbol: string, side?: FusionTradeSide): boolean {
+    const normalized = symbol.trim().toUpperCase();
+    const result = side === undefined
+      ? this.db.prepare('DELETE FROM fusion_positions WHERE symbol = ?').run(normalized)
+      : this.db.prepare('DELETE FROM fusion_positions WHERE symbol = ? AND side = ?').run(normalized, side);
     return Number(result.changes) > 0;
   }
 

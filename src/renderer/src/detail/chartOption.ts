@@ -6,6 +6,7 @@ import {
   type EnergyChartDataset,
 } from '../../../shared/chartData';
 import { isExchangeFundSymbol } from '../../../shared/constants';
+import type { FusionChartMarker } from '../utils/fusion';
 import {
   formatBaselineCopy,
   formatSignedPct,
@@ -120,7 +121,9 @@ export function resolveTooltipSlotIndex(
  * - 上图累计成交额与下图 1 分钟增量各自独立选择金额单位（亿 / 万 / 元），杜绝中小盘个股下表刻度全显示 0.0亿
  * - 复用实例增量 setOption，3 秒高频刷新无闪烁、无内存泄漏
  */
-export function buildEnergyChartOption(dataset: EnergyChartDataset): EChartsCoreOption {
+export function buildEnergyChartOption(
+  dataset: EnergyChartDataset & { fusionMarkers?: readonly FusionChartMarker[] }
+): EChartsCoreOption {
   const cumScale = pickTurnoverAxisUnit(dataset.todayCum, dataset.prevCum);
   const barScale = pickTurnoverAxisUnit(dataset.todayBar, dataset.prevBar);
 
@@ -184,6 +187,7 @@ export function buildEnergyChartOption(dataset: EnergyChartDataset): EChartsCore
   }
 
   const hasPrice = dataset.priceSeries.some((p) => p !== null);
+  const fusionMarkers = hasPrice ? (dataset.fusionMarkers ?? []) : [];
   const marginalLegendName = `滚动${dataset.slopeWindow}m量比`;
   const safeName = escapeHtml(dataset.name);
   const safePriceName = escapeHtml(dataset.priceSeriesName);
@@ -283,6 +287,15 @@ export function buildEnergyChartOption(dataset: EnergyChartDataset): EChartsCore
               `<div>边际趋势斜率：<span style="color:${sc};font-weight:600;">${formatSignedPct(slopeVal, 2)}/分</span></div>`
             );
           }
+        }
+        for (const point of fusionMarkers) {
+          if (point.slotIndex !== slotIndex) continue;
+          const color = point.isBuy ? '#ff7b72' : '#56d364';
+          const info = [point.timeline, point.weight, point.reason].filter(Boolean).join(' · ');
+          lines.push(
+            `<div style="color:${color};margin-top:4px;">${point.short} · ${escapeHtml(point.title)} ${point.price.toFixed(isExchangeFundSymbol(dataset.symbol) ? 3 : 2)}</div>`,
+            `<div>${escapeHtml(info)}</div>`
+          );
         }
         const markersHere = dataset.alertMarkers.filter((m) => m.slotIndex === slotIndex);
         for (const m of markersHere) {
@@ -537,6 +550,28 @@ export function buildEnergyChartOption(dataset: EnergyChartDataset): EChartsCore
               lineStyle: { color: '#58a6ff', width: 1.3 },
               itemStyle: { color: '#58a6ff' },
               data: dataset.priceSeries,
+              // 正、反 T 的 B/S 可能相隔一两分钟甚至重合，分列价格点两侧。
+              markPoint: {
+                silent: true,
+                symbol: 'circle',
+                symbolSize: 8,
+                data: fusionMarkers.map((marker) => ({
+                  coord: [marker.slotIndex, marker.price],
+                  itemStyle: { color: marker.isBuy ? '#da3633' : '#238636', borderColor: '#fff', borderWidth: 1 },
+                  label: {
+                    show: true,
+                    formatter: marker.short,
+                    position: marker.isRev ? 'top' : 'bottom',
+                    offset: [marker.isEntry ? -13 : 13, 0],
+                    padding: [3, 4],
+                    borderRadius: 4,
+                    color: '#fff',
+                    fontSize: 10,
+                    fontWeight: 'bold',
+                    backgroundColor: marker.isBuy ? '#b53030' : '#176c37',
+                  },
+                })),
+              },
             },
           ]
         : []),

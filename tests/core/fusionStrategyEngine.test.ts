@@ -1,15 +1,14 @@
 import { describe, expect, it } from 'vitest';
+import { getMarketPhase, timestampToMinuteIndex } from '../../src/core/tradingClock';
 import type { IntradayPredictionProfile, MinuteTurnoverPoint } from '../../src/core/energyEngine';
 import {
   DEFAULT_FUSION_STRATEGY_CONFIG,
-  FUSION_SAME_FREQ_CONFIG,
   FusionStrategyEngine,
   computeAshareLimitPrices,
   computeBarVwap,
   computeEtfRoll5Series,
   computeMarketFusionContext,
   getFusionExitReasonLabel,
-  getFusionPresetConfig,
   getFusionSignalTitle,
   isFusionAlertEventType,
   resolveFusionSymbolStrategy,
@@ -108,13 +107,13 @@ function buildUniformMinuteSeries(count: number, perMinute: number): MinuteTurno
 }
 
 describe('fusionStrategyEngine pure helpers', () => {
-  it('routes ETFs to etf_dual_t_mutex, A-share stocks to fusion_high_avg_ref, and ignores indices', () => {
-    expect(resolveFusionSymbolStrategy('588000.SH')).toBe('etf_dual_t_mutex');
-    expect(resolveFusionSymbolStrategy('159915.SZ')).toBe('etf_dual_t_mutex');
-    expect(resolveFusionSymbolStrategy('588170.SH')).toBe('etf_dual_t_mutex');
-    expect(resolveFusionSymbolStrategy('603986.SH')).toBe('fusion_high_avg_ref');
-    expect(resolveFusionSymbolStrategy('300750.SZ')).toBe('fusion_high_avg_ref');
-    expect(resolveFusionSymbolStrategy('302132.SZ')).toBe('fusion_high_avg_ref');
+  it('routes ETFs to fusion-12.28, A-share stocks to stock_4249, and ignores indices', () => {
+    expect(resolveFusionSymbolStrategy('588000.SH')).toBe('fusion-12.28');
+    expect(resolveFusionSymbolStrategy('159915.SZ')).toBe('fusion-12.28');
+    expect(resolveFusionSymbolStrategy('588170.SH')).toBe('fusion-12.28');
+    expect(resolveFusionSymbolStrategy('603986.SH')).toBe('stock_4249');
+    expect(resolveFusionSymbolStrategy('300750.SZ')).toBe('stock_4249');
+    expect(resolveFusionSymbolStrategy('302132.SZ')).toBe('stock_4249');
     expect(resolveFusionSymbolStrategy('000001.SH')).toBeNull();
     expect(resolveFusionSymbolStrategy('399006.SZ')).toBeNull();
   });
@@ -213,7 +212,7 @@ describe('fusionStrategyEngine pure helpers', () => {
       config: DEFAULT_FUSION_STRATEGY_CONFIG,
     });
     expect(ctx10d.source).toBe('10d_profile');
-    expect(ctx10d.spreadPct).toBe(0.1);
+    expect(ctx10d.spreadPct).toBeCloseTo(0.1, 12);
     expect(ctx10d.mktProjJumpYi5!).toBeGreaterThan(0);
     expect(ctx10d.mktCumSlope5d!).toBeGreaterThan(0);
     expect(ctx10d.rl2Blocked).toBe(false);
@@ -239,853 +238,431 @@ describe('fusionStrategyEngine pure helpers', () => {
     expect(ctxFallback.revRl2BullBlocked).toBe(false);
   });
 
-  it('sanitizes presets and formats forward/reverse signal titles and exit labels', () => {
-    expect(getFusionPresetConfig('same_freq')).toEqual(FUSION_SAME_FREQ_CONFIG);
+  it('旧配置只保留三个开关，不能覆盖固定的策略参数', () => {
     const sanitized = sanitizeFusionStrategyConfig({
-      preset: 'same_freq',
-      etfW: 99,
-      stopLoss: -0.99,
-      revStopLoss: -0.99,
-      maxEntriesPerDay: 0,
+      enabled: false,
+      popupWindowEnabled: false,
       etfReverseEnabled: false,
+      preset: 'same_freq',
+      etfW: 15,
+      maxEntriesPerDay: 4,
+      stopLoss: -0.15,
+      revStopLoss: -0.15,
       mktFilterMode: 'none',
     });
-    expect(sanitized.preset).toBe('same_freq');
-    expect(sanitized.etfW).toBe(15);
-    expect(sanitized.stopLoss).toBe(-0.15);
-    expect(sanitized.revStopLoss).toBe(-0.15);
-    expect(sanitized.maxEntriesPerDay).toBe(1);
-    expect(sanitized.etfReverseEnabled).toBe(false);
+    const engine = new FusionStrategyEngine(sanitized);
+    expect(engine.getConfig()).toEqual({
+      ...DEFAULT_FUSION_STRATEGY_CONFIG,
+      enabled: false,
+      popupWindowEnabled: false,
+      etfReverseEnabled: false,
+    });
+    engine.updateConfig({ etfW: 6, maxEntriesPerDay: 2 });
+    expect(engine.getConfig()).toMatchObject({ etfW: 5, maxEntriesPerDay: 1, stopLoss: -0.02, revStopLoss: -0.02 });
+  });
 
+  it('区分正反 T 的买入、卖出和退出原因', () => {
     expect(isFusionAlertEventType('FUSION_BUY')).toBe(true);
     expect(isFusionAlertEventType('FUSION_SELL')).toBe(true);
     expect(isFusionAlertEventType('PRICE_ABOVE')).toBe(false);
-    expect(getFusionSignalTitle({ tradeSide: 'REV', isEntry: true } as never, 'FUSION_SELL')).toBe('ETF反T卖开');
-    expect(getFusionSignalTitle({ tradeSide: 'REV', isEntry: false } as never, 'FUSION_BUY')).toBe('ETF反T买回');
-    expect(getFusionSignalTitle({ tradeSide: 'FWD', isEntry: true } as never, 'FUSION_BUY')).toBe('做T买入');
-    expect(getFusionExitReasonLabel('ACT15_T1_NO_NEW_HIGH')).toContain('T1');
+    expect(getFusionSignalTitle({ tradeSide: 'REV', isEntry: true }, 'FUSION_SELL')).toBe('ETF反T卖开');
+    expect(getFusionSignalTitle({ tradeSide: 'REV', isEntry: false }, 'FUSION_BUY')).toBe('ETF反T买回');
+    expect(getFusionSignalTitle({ strategyId: 'fusion-12.28', tradeSide: 'FWD', isEntry: true }, 'FUSION_BUY')).toBe('正T买入');
+    expect(getFusionSignalTitle({ strategyId: 'fusion-12.28', tradeSide: 'FWD', isEntry: false }, 'FUSION_SELL')).toBe('正T卖出');
+    expect(getFusionSignalTitle({ strategyId: 'etf_dual_t_mutex' }, 'FUSION_BUY')).toBe('做T买入');
+    expect(getFusionSignalTitle({ strategyId: 'stock_4249' }, 'FUSION_SELL')).toBe('正T卖出');
     expect(getFusionExitReasonLabel('REV_STOP_LOSS')).toContain('防卖飞');
-    expect(getFusionExitReasonLabel('REV_NEXT_DAY_FORCE_T1')).toContain('14:54');
+    expect(getFusionExitReasonLabel('REV_NEXT_DAY_FORCE_T1')).toContain('14:55');
+    expect(getFusionExitReasonLabel('RETEST_45')).toContain('45');
+    expect(getFusionExitReasonLabel('SHRINK_BREAKOUT')).toContain('缩量');
+    expect(getFusionExitReasonLabel('REV_DEEP_REBOUND')).toContain('反弹');
   });
 });
 
-describe('FusionStrategyEngine forward-T & stock-only routing', () => {
-  it('triggers forward-T entry once per closed minute, ignores repeated polls, and respects maxEntriesPerDay', () => {
+const ETF = '588000.SH';
+const STOCK = '603986.SH';
+const TODAY = '2026-12-25';
+const NEXT = '2026-12-28';
+const NEUTRAL: FusionMarketContext = { ...OK_MARKET_CTX, mktProjJumpYi5: 0, mktCumSlope5d: 0 };
+
+interface PollOptions {
+  symbol?: string;
+  date?: string;
+  market?: FusionMarketContext;
+  forceFinal?: boolean;
+  stale?: boolean;
+  snapshotPrice?: number;
+}
+
+// t 表示刚刚闭合的分钟线。11:30 和 15:00 的时钟索引停留在最后一根。
+function poll(
+  engine: FusionStrategyEngine, bars: FusionBarPoint[], t: number, options: PollOptions = {}
+) {
+  const { date = TODAY, symbol = ETF, market = NEUTRAL } = options;
+  const stamp = Date.parse(date + 'T09:31:00+08:00') + (t + (t >= 120 ? 90 : 0)) * 60_000;
+  const bar = bars[t];
+  return engine.evaluate({
+    mode: 'LIVE',
+    phase: getMarketPhase(stamp, new Set([date])),
+    tradeDate: date,
+    timestampMs: stamp,
+    globalStale: options.stale ?? false,
+    marketContext: market,
+    forceFinal: options.forceFinal,
+    symbols: [{
+      symbol, name: symbol, snapshotValid: true, enabled: true,
+      price: options.snapshotPrice ?? bar.price,
+      prevClose: 1.0,
+      minuteIndex: timestampToMinuteIndex(stamp),
+      cumVolume: bar.cumVolume,
+      cumTurnover: bar.cumTurnover,
+      todayBars: bars.slice(0, t + 1),
+    }],
+  });
+}
+
+function replay(
+  engine: FusionStrategyEngine, bars: FusionBarPoint[], start: number, end: number, options?: PollOptions
+) {
+  const events = [];
+  for (let k = start; k <= end; k++) events.push(...poll(engine, bars, k, options).triggeredEvents);
+  return events;
+}
+
+function patchBar(bars: FusionBarPoint[], k: number, data: Partial<FusionBarPoint>) {
+  bars[k] = { ...bars[k], ...data };
+}
+
+function flat(price = 1): FusionBarPoint[] {
+  return makeBars(Array(240).fill(100), () => price);
+}
+
+function twoSignals(second: 'FWD' | 'REV' = 'REV') {
+  const amounts = Array.from({ length: 240 }, (_, k) => {
+    if ((k >= 20 && k <= 24) || (k >= 50 && k <= 54)) return 50;
+    if ((k >= 25 && k <= 29) || (k >= 55 && k <= 59)) return 160;
+    return 100;
+  });
+  return makeBars(amounts, (k) => {
+    if (k < 29) return 1;
+    if (k < 59) return 1.006;
+    return second === 'REV' ? 0.995 : 1.012;
+  });
+}
+
+describe('fusion-12.28 开仓与成交', () => {
+  it('闭合时只发委托，下一根收盘成交，重复轮询与重启不重复报点', () => {
+    const bars = buildEntrySignalBars(31);
     const engine = new FusionStrategyEngine();
-    const bars = buildEntrySignalBars(29);
+    const pending = poll(engine, bars, 29);
+    expect(pending.triggeredEvents).toHaveLength(0);
+    expect(engine.getPositions().find((p) => p.side === 'FWD')?.tracking?.order?.minute).toBe(29);
 
-    const first = engine.evaluate({
-      mode: 'LIVE',
-      phase: 'MORNING_SESSION',
-      tradeDate: '2026-12-25',
-      timestampMs: BASE_TS,
-      globalStale: false,
-      marketContext: OK_MARKET_CTX,
-      symbols: [
-        {
-          symbol: '603986.SH',
-          name: '兆易创新',
-          enabled: true,
-          snapshotValid: true,
-          price: 1.006,
-          prevClose: 1.0,
-          minuteIndex: 30,
-          cumVolume: bars[29].cumVolume,
-          cumTurnover: bars[29].cumTurnover,
-          todayBars: bars,
-        },
-      ],
+    const restored = new FusionStrategyEngine();
+    restored.hydrate(TODAY, structuredClone(engine.getPositions()), []);
+    const fill = poll(restored, bars, 30, { snapshotPrice: 1.145 });
+    expect(fill.triggeredEvents).toHaveLength(1);
+    expect(fill.triggeredEvents[0]).toMatchObject({
+      eventType: 'FUSION_BUY', minuteIndex: 30,
+      fusionMeta: {
+        strategyId: 'fusion-12.28', tradeSide: 'FWD', isEntry: true, signalMinuteIndex: 29,
+        signalDate: TODAY, triggerPrice: bars[30].price, targetWeight: 0.3,
+      },
     });
-
-    expect(first.triggeredEvents).toHaveLength(1);
-    const ev = first.triggeredEvents[0];
-    expect(ev.eventType).toBe('FUSION_BUY');
-    expect(ev.fusionMeta?.strategyId).toBe('fusion_high_avg_ref');
-    expect(ev.fusionMeta?.tradeSide).toBe('FWD');
-    expect(ev.fusionMeta?.isEntry).toBe(true);
-    expect(first.symbolStates['603986.SH'].inPosition).toBe(true);
-    expect(first.symbolStates['603986.SH'].positionSide).toBe('FWD');
-
-    const duplicate = engine.evaluate({
-      mode: 'LIVE',
-      phase: 'MORNING_SESSION',
-      tradeDate: '2026-12-25',
-      timestampMs: BASE_TS + 3_000,
-      globalStale: false,
-      marketContext: OK_MARKET_CTX,
-      symbols: [
-        {
-          symbol: '603986.SH',
-          name: '兆易创新',
-          enabled: true,
-          snapshotValid: true,
-          price: 1.007,
-          prevClose: 1.0,
-          minuteIndex: 30,
-          cumVolume: bars[29].cumVolume,
-          cumTurnover: bars[29].cumTurnover,
-          todayBars: bars,
-        },
-      ],
-    });
-    expect(duplicate.triggeredEvents).toHaveLength(0);
-
-    engine.clearPosition('603986.SH', BASE_TS + 10_000);
-    const secondTry = engine.evaluate({
-      mode: 'LIVE',
-      phase: 'MORNING_SESSION',
-      tradeDate: '2026-12-25',
-      timestampMs: BASE_TS + 60_000,
-      globalStale: false,
-      marketContext: OK_MARKET_CTX,
-      symbols: [
-        {
-          symbol: '603986.SH',
-          name: '兆易创新',
-          enabled: true,
-          snapshotValid: true,
-          price: 1.006,
-          prevClose: 1.0,
-          minuteIndex: 30,
-          cumVolume: bars[29].cumVolume,
-          cumTurnover: bars[29].cumTurnover,
-          todayBars: bars,
-        },
-      ],
-    });
-    expect(secondTry.triggeredEvents).toHaveLength(0);
-    expect(secondTry.symbolStates['603986.SH'].statusHint).toBe('今日已触发1次');
+    expect(poll(restored, bars, 30).triggeredEvents).toHaveLength(0);
+    const again = new FusionStrategyEngine();
+    again.hydrate(TODAY, structuredClone(restored.getPositions()), [fill.triggeredEvents[0].ruleKey!]);
+    expect(replay(again, bars, 30, 31)).toHaveLength(0);
   });
 
-  it('never triggers reverse-T sell-open on A-share stocks even when all reverse-T conditions are met', () => {
-    const engine = new FusionStrategyEngine();
-    const revBars = buildReverseSignalBars(29);
-
-    const res = engine.evaluate({
-      mode: 'LIVE',
-      phase: 'MORNING_SESSION',
-      tradeDate: '2026-12-25',
-      timestampMs: BASE_TS,
-      globalStale: false,
-      marketContext: WEAK_MARKET_CTX,
-      symbols: [
-        {
-          symbol: '603986.SH',
-          name: '兆易创新',
-          enabled: true,
-          snapshotValid: true,
-          price: 0.994,
-          prevClose: 1.0,
-          minuteIndex: 30,
-          cumVolume: revBars[29].cumVolume,
-          cumTurnover: revBars[29].cumTurnover,
-          todayBars: revBars,
-        },
-      ],
-    });
-
-    expect(res.triggeredEvents).toHaveLength(0);
-    expect(res.symbolStates['603986.SH'].strategyId).toBe('fusion_high_avg_ref');
-    expect(res.symbolStates['603986.SH'].inPosition).toBe(false);
-    expect(res.symbolStates['603986.SH'].statusHint).toBe('监控个股正T');
+  it('个股只做正 T，要求近三分钟贴线，ETF 不要求', () => {
+    const stock = { symbol: STOCK };
+    expect(replay(new FusionStrategyEngine(), buildReverseSignalBars(31), 29, 31, stock)).toHaveLength(0);
+    const first = replay(new FusionStrategyEngine(), buildEntrySignalBars(30), 29, 30, stock);
+    expect(first[0].fusionMeta).toMatchObject({ strategyId: 'stock_4249', tradeSide: 'FWD' });
+    const far = buildEntrySignalBars(30);
+    for (let i = 26; i < 29; i++) patchBar(far, i, { price: 1.004 });
+    expect(replay(new FusionStrategyEngine(), far, 29, 30, stock)).toHaveLength(0);
+    expect(replay(new FusionStrategyEngine(), far, 29, 30)).toHaveLength(1);
   });
 
-  it('protects against early T2 VWAP washout during d1Grace=15 and triggers -2% STOP_LOSS immediately', () => {
-    const engine = new FusionStrategyEngine();
-    engine.recordManualEntry({
-      symbol: '588170.SH',
-      name: '科创半导体ETF',
-      tradeDate: '2026-12-25',
-      minuteIndex: 29,
-      price: 1.0,
-      nowMs: BASE_TS,
-    });
-
-    let cumT = 0;
-    let cumV = 0;
-    const bars: FusionBarPoint[] = [];
-    for (let t = 0; t <= 44; t++) {
-      cumT += 100;
-      cumV += 100 / 1.0;
-      bars.push({
-        minuteIndex: t,
-        price: t >= 30 ? 0.995 : 1.0,
-        cumVolume: cumV,
-        cumTurnover: cumT,
-        barTurnover: 100,
-      });
-
-      if (t >= 30 && t <= 43) {
-        const res = engine.evaluate({
-          mode: 'LIVE',
-          phase: 'MORNING_SESSION',
-          tradeDate: '2026-12-25',
-          timestampMs: BASE_TS + t * 60_000,
-          globalStale: false,
-          marketContext: OK_MARKET_CTX,
-          symbols: [
-            {
-              symbol: '588170.SH',
-              name: '科创半导体ETF',
-              enabled: true,
-              snapshotValid: true,
-              price: 0.995,
-              prevClose: 1.0,
-              minuteIndex: t + 1,
-              cumVolume: cumV,
-              cumTurnover: cumT,
-              todayBars: bars.slice(),
-            },
-          ],
-        });
-        expect(res.triggeredEvents).toHaveLength(0);
-      }
+  it('两侧分别执行市场方向、RL2 与 ETF 反 T 开仓开关', () => {
+    const buys = buildEntrySignalBars(30);
+    const sells = buildReverseSignalBars(30);
+    for (const market of [WEAK_MARKET_CTX, { ...OK_MARKET_CTX, rl2Blocked: true }]) {
+      expect(replay(new FusionStrategyEngine(), buys, 29, 30, { market })).toHaveLength(0);
     }
-
-    const exitRes = engine.evaluate({
-      mode: 'LIVE',
-      phase: 'MORNING_SESSION',
-      tradeDate: '2026-12-25',
-      timestampMs: BASE_TS + 44 * 60_000,
-      globalStale: false,
-      marketContext: OK_MARKET_CTX,
-      symbols: [
-        {
-          symbol: '588170.SH',
-          name: '科创半导体ETF',
-          enabled: true,
-          snapshotValid: true,
-          price: 0.995,
-          prevClose: 1.0,
-          minuteIndex: 45,
-          cumVolume: cumV,
-          cumTurnover: cumT,
-          todayBars: bars,
-        },
-      ],
-    });
-    expect(exitRes.triggeredEvents).toHaveLength(1);
-    expect(exitRes.triggeredEvents[0].fusionMeta?.exitReason).toBe('ACT15_T2_VWAP_BREAK');
-
-    // 即时 -2% 硬止损
-    const slEngine = new FusionStrategyEngine();
-    slEngine.recordManualEntry({
-      symbol: '588170.SH',
-      name: '科创半导体ETF',
-      tradeDate: '2026-12-25',
-      minuteIndex: 29,
-      price: 1.0,
-      nowMs: BASE_TS,
-    });
-    const entryBars = buildEntrySignalBars(29);
-    const slRes = slEngine.evaluate({
-      mode: 'LIVE',
-      phase: 'MORNING_SESSION',
-      tradeDate: '2026-12-25',
-      timestampMs: BASE_TS + 3_000,
-      globalStale: false,
-      marketContext: OK_MARKET_CTX,
-      symbols: [
-        {
-          symbol: '588170.SH',
-          name: '科创半导体ETF',
-          enabled: true,
-          snapshotValid: true,
-          price: 0.98,
-          prevClose: 1.0,
-          minuteIndex: 30,
-          cumVolume: entryBars[29].cumVolume,
-          cumTurnover: entryBars[29].cumTurnover,
-          todayBars: entryBars,
-        },
-      ],
-    });
-    expect(slRes.triggeredEvents).toHaveLength(1);
-    expect(slRes.triggeredEvents[0].fusionMeta?.exitReason).toBe('STOP_LOSS');
+    for (const market of [OK_MARKET_CTX, { ...WEAK_MARKET_CTX, revRl2BullBlocked: true }]) {
+      expect(replay(new FusionStrategyEngine(), sells, 29, 30, { market })).toHaveLength(0);
+    }
+    const off = new FusionStrategyEngine({ etfReverseEnabled: false });
+    expect(replay(off, sells, 29, 30)).toHaveLength(0);
+    expect(replay(new FusionStrategyEngine(), buys, 29, 30, { stale: true })).toHaveLength(0);
   });
 
-  it('respects RL2 blocking and hydrate() deduplication across app restart', () => {
-    const bars = buildEntrySignalBars(29);
-
-    const rl2Engine = new FusionStrategyEngine();
-    const rl2Res = rl2Engine.evaluate({
-      mode: 'LIVE',
-      phase: 'MORNING_SESSION',
-      tradeDate: '2026-12-25',
-      timestampMs: BASE_TS,
-      globalStale: false,
-      marketContext: { ...OK_MARKET_CTX, rl2Blocked: true },
-      symbols: [
-        {
-          symbol: '603986.SH',
-          name: '兆易创新',
-          enabled: true,
-          snapshotValid: true,
-          price: 1.006,
-          prevClose: 1.0,
-          minuteIndex: 30,
-          cumVolume: bars[29].cumVolume,
-          cumTurnover: bars[29].cumTurnover,
-          todayBars: bars,
-        },
-      ],
-    });
-    expect(rl2Res.triggeredEvents).toHaveLength(0);
-    expect(rl2Res.symbolStates['603986.SH'].statusHint).toBe('RL2缩量交织避险');
-
-    const restarted = new FusionStrategyEngine();
-    restarted.hydrate('2026-12-25', [], ['FUSION:588170.SH:BUY:2026-12-25:E1']);
-    const afterRestart = restarted.evaluate({
-      mode: 'LIVE',
-      phase: 'MORNING_SESSION',
-      tradeDate: '2026-12-25',
-      timestampMs: BASE_TS,
-      globalStale: false,
-      marketContext: OK_MARKET_CTX,
-      symbols: [
-        {
-          symbol: '588170.SH',
-          name: '科创半导体ETF',
-          enabled: true,
-          snapshotValid: true,
-          price: 1.006,
-          prevClose: 1.0,
-          minuteIndex: 30,
-          cumVolume: bars[29].cumVolume,
-          cumTurnover: bars[29].cumTurnover,
-          todayBars: bars,
-        },
-      ],
-    });
-    expect(afterRestart.triggeredEvents).toHaveLength(0);
+  it('涨停禁买、跌停禁卖，开仓分钟无量或无有效价格时不成交', () => {
+    for (const [bars, price] of [
+      [buildEntrySignalBars(30), 1.2], [buildReverseSignalBars(30), 0.8],
+      [buildEntrySignalBars(30), 0],
+    ] as const) {
+      patchBar(bars, 30, { price });
+      expect(replay(new FusionStrategyEngine(), bars, 29, 30)).toHaveLength(0);
+    }
+    const bars = buildEntrySignalBars(32);
+    patchBar(bars, 30, { barVolume: 0, price: 1 });
+    patchBar(bars, 31, { price: 1 });
+    expect(replay(new FusionStrategyEngine(), bars, 29, 32)).toHaveLength(0);
   });
 });
 
-describe('FusionStrategyEngine ETF dual-T mutex (etf_dual_t_mutex)', () => {
-  it('opens ETF reverse-T, blocks duplicate ticks, computes spread on REV_RECLAIM_VWAP buyback, and freezes T+1 shares', () => {
+describe('正反 T 独立持仓、恢复与交收', () => {
+  it('两个方向均可持仓，不能互相平仓，手动清除只操作指定方向', () => {
     const engine = new FusionStrategyEngine();
-    const bars = buildReverseSignalBars(29);
+    const bars = twoSignals();
+    const events = replay(engine, bars, 29, 60);
+    expect(events.map((e) => [e.eventType, e.minuteIndex, e.fusionMeta?.tradeSide])).toEqual([
+      ['FUSION_BUY', 30, 'FWD'], ['FUSION_SELL', 60, 'REV'],
+    ]);
+    const states = poll(engine, bars, 60).symbolStates[ETF].bySide!;
+    expect(states.FWD).toMatchObject({ inPosition: true, availShares: 1, frozenShares: 1 });
+    expect(states.REV).toMatchObject({ inPosition: true, availShares: 0, frozenShares: 0 });
 
-    const openRes = engine.evaluate({
-      mode: 'LIVE',
-      phase: 'MORNING_SESSION',
-      tradeDate: '2026-12-25',
-      timestampMs: BASE_TS,
-      globalStale: false,
-      marketContext: WEAK_MARKET_CTX,
-      symbols: [
-        {
-          symbol: '588000.SH',
-          name: '科创50ETF',
-          enabled: true,
-          snapshotValid: true,
-          price: 0.994,
-          prevClose: 1.0,
-          minuteIndex: 30,
-          cumVolume: bars[29].cumVolume,
-          cumTurnover: bars[29].cumTurnover,
-          todayBars: bars,
-        },
-      ],
-    });
-
-    expect(openRes.triggeredEvents).toHaveLength(1);
-    const openEv = openRes.triggeredEvents[0];
-    expect(openEv.eventType).toBe('FUSION_SELL');
-    expect(openEv.fusionMeta?.strategyId).toBe('etf_dual_t_mutex');
-    expect(openEv.fusionMeta?.tradeSide).toBe('REV');
-    expect(openEv.fusionMeta?.isEntry).toBe(true);
-    expect(openEv.fusionMeta?.stopLossPrice).toBe(1.014); // 0.994 * 1.02 = 1.01388 -> 1.014
-    expect(openRes.symbolStates['588000.SH'].positionSide).toBe('REV');
-    expect(openRes.symbolStates['588000.SH'].availShares).toBe(0);
-
-    // 推进至 t=44（revD1Grace=15 届满）并连续 5 根站上 1.002 * VWAP -> 触发 REV_RECLAIM_VWAP 买回
-    let cumT = bars[29].cumTurnover;
-    let cumV = bars[29].cumVolume;
-    const allBars = bars.slice();
-    let buybackEv = null;
-    for (let t = 30; t <= 44; t++) {
-      cumT += 100;
-      cumV += 100 / 1.0;
-      // 前 9 分钟低于 VWAP（确认 seenBelowVwap），后 6 分钟在 1.005（> 1.002*1.0）
-      const px = t <= 38 ? 0.985 : 1.005;
-      allBars.push({
-        minuteIndex: t,
-        price: px,
-        cumVolume: cumV,
-        cumTurnover: cumT,
-        barTurnover: 100,
-      });
-      const r = engine.evaluate({
-        mode: 'LIVE',
-        phase: 'MORNING_SESSION',
-        tradeDate: '2026-12-25',
-        timestampMs: BASE_TS + t * 60_000,
-        globalStale: false,
-        marketContext: WEAK_MARKET_CTX,
-        symbols: [
-          {
-            symbol: '588000.SH',
-            name: '科创50ETF',
-            enabled: true,
-            snapshotValid: true,
-            price: px,
-            prevClose: 1.0,
-            minuteIndex: t + 1,
-            cumVolume: cumV,
-            cumTurnover: cumT,
-            todayBars: allBars.slice(),
-          },
-        ],
-      });
-      if (t < 44) {
-        expect(r.triggeredEvents).toHaveLength(0);
-      } else {
-        expect(r.triggeredEvents).toHaveLength(1);
-        buybackEv = r.triggeredEvents[0];
-        expect(r.symbolStates['588000.SH'].inPosition).toBe(false);
-        expect(r.symbolStates['588000.SH'].availShares).toBe(0);
-        expect(r.symbolStates['588000.SH'].frozenShares).toBe(1);
-      }
-    }
-    expect(buybackEv?.eventType).toBe('FUSION_BUY');
-    expect(buybackEv?.fusionMeta?.tradeSide).toBe('REV');
-    expect(buybackEv?.fusionMeta?.isEntry).toBe(false);
-    expect(buybackEv?.fusionMeta?.exitReason).toBe('REV_RECLAIM_VWAP');
-    // 差价 = (1 - 1.005 / 0.994) * 100 = -1.11%
-    expect(buybackEv?.fusionMeta?.unrealizedPct).toBeCloseTo((1 - 1.005 / 0.994) * 100, 1);
+    const restored = new FusionStrategyEngine();
+    restored.hydrate(TODAY, structuredClone(engine.getPositions()), []);
+    restored.clearPosition(ETF, BASE_TS, 'FWD');
+    expect(restored.getPositions().find((p) => p.side === 'REV')?.status).toBe('OPEN');
+    expect(restored.getPositions().find((p) => p.side === 'FWD')?.status).toBe('CLOSED');
+    const exit = replay(engine, bars, 61, 64);
+    expect(exit).toHaveLength(1);
+    expect(exit[0].fusionMeta).toMatchObject({ tradeSide: 'FWD', isEntry: false, exitReason: 'ACT15_T2_VWAP_BREAK' });
+    expect(engine.getPositions().find((p) => p.side === 'REV')?.status).toBe('OPEN');
   });
 
-  it('triggers REV_STOP_LOSS immediately on a +2% live spike ignoring revD1Grace', () => {
+  it('清除已成交的正 T 不返还当日开仓名额', () => {
     const engine = new FusionStrategyEngine();
-    engine.recordManualEntry({
-      symbol: '588000.SH',
-      name: '科创50ETF',
-      tradeDate: '2026-12-25',
-      minuteIndex: 29,
-      price: 1.0,
-      side: 'REV',
-      nowMs: BASE_TS,
-    });
-    const bars = buildReverseSignalBars(29);
-    const res = engine.evaluate({
-      mode: 'LIVE',
-      phase: 'MORNING_SESSION',
-      tradeDate: '2026-12-25',
-      timestampMs: BASE_TS + 3_000,
-      globalStale: false,
-      marketContext: WEAK_MARKET_CTX,
-      symbols: [
-        {
-          symbol: '588000.SH',
-          name: '科创50ETF',
-          enabled: true,
-          snapshotValid: true,
-          price: 1.021, // 反 T 亏损 > 2%
-          prevClose: 1.0,
-          minuteIndex: 30,
-          cumVolume: bars[29].cumVolume,
-          cumTurnover: bars[29].cumTurnover,
-          todayBars: bars,
-        },
-      ],
-    });
-    expect(res.triggeredEvents).toHaveLength(1);
-    expect(res.triggeredEvents[0].eventType).toBe('FUSION_BUY');
-    expect(res.triggeredEvents[0].fusionMeta?.exitReason).toBe('REV_STOP_LOSS');
+    const bars = twoSignals('FWD');
+    expect(replay(engine, bars, 29, 30)).toHaveLength(1);
+    engine.clearPosition(ETF, BASE_TS, 'FWD');
+    expect(replay(engine, bars, 31, 60)).toHaveLength(0);
   });
 
-  it('enforces single-account T+1 mutex blocking same-day re-entry after close and settles next morning', () => {
+  it('反 T 次日回补后本方向冻结，无法借用正 T 的底仓再卖出', () => {
     const engine = new FusionStrategyEngine();
-    // 1) 正 T 当日买入并止损平仓后 availShares=0，当日后续出现反 T 信号必须被阻断
-    const fwdBars = buildEntrySignalBars(29);
-    engine.evaluate({
-      mode: 'LIVE',
-      phase: 'MORNING_SESSION',
-      tradeDate: '2026-12-25',
-      timestampMs: BASE_TS,
-      globalStale: false,
-      marketContext: OK_MARKET_CTX,
-      symbols: [
-        {
-          symbol: '588000.SH',
-          name: '科创50ETF',
-          enabled: true,
-          snapshotValid: true,
-          price: 1.0,
-          prevClose: 1.0,
-          minuteIndex: 30,
-          cumVolume: fwdBars[29].cumVolume,
-          cumTurnover: fwdBars[29].cumTurnover,
-          todayBars: fwdBars,
-        },
-      ],
-    });
-    const slExit = engine.evaluate({
-      mode: 'LIVE',
-      phase: 'MORNING_SESSION',
-      tradeDate: '2026-12-25',
-      timestampMs: BASE_TS + 3_000,
-      globalStale: false,
-      marketContext: OK_MARKET_CTX,
-      symbols: [
-        {
-          symbol: '588000.SH',
-          name: '科创50ETF',
-          enabled: true,
-          snapshotValid: true,
-          price: 0.979,
-          prevClose: 1.0,
-          minuteIndex: 31,
-          cumVolume: fwdBars[29].cumVolume,
-          cumTurnover: fwdBars[29].cumTurnover,
-          todayBars: fwdBars,
-        },
-      ],
-    });
-    expect(slExit.triggeredEvents).toHaveLength(1);
-    expect(slExit.symbolStates['588000.SH'].availShares).toBe(0);
-    expect(slExit.symbolStates['588000.SH'].frozenShares).toBe(1);
+    expect(replay(engine, buildReverseSignalBars(30), 29, 30)).toHaveLength(1);
+    const day = buildReverseSignalBars(31);
+    for (let t = 0; t <= 10; t++) patchBar(day, t, { price: 1.005 });
+    const events = replay(engine, day, 0, 31, { date: NEXT });
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ minuteIndex: 11, fusionMeta: { tradeSide: 'REV', exitReason: 'REV_RECLAIM_VWAP' } });
+    expect(poll(engine, day, 31, { date: NEXT }).symbolStates[ETF].bySide!.REV)
+      .toMatchObject({ inPosition: false, availShares: 0, frozenShares: 1 });
+  });
+});
 
-    // 同一天 t=80 构造反 T 卖开信号：必须因 availShares=0 被拦截
-    const t80Bars = fwdBars.slice();
-    let cumT = fwdBars[29].cumTurnover;
-    let cumV = fwdBars[29].cumVolume;
-    for (let t = 30; t <= 80; t++) {
-      const bt = t <= 69 ? 100 : t <= 75 ? 50 : 180;
-      const px = t < 80 ? 1.001 : 0.994;
-      cumT += bt;
-      cumV += bt / 1.0;
-      t80Bars.push({ minuteIndex: t, price: px, cumVolume: cumV, cumTurnover: cumT, barTurnover: bt });
-    }
-    const blockedRev = engine.evaluate({
-      mode: 'LIVE',
-      phase: 'MORNING_SESSION',
-      tradeDate: '2026-12-25',
-      timestampMs: BASE_TS + 3_000_000,
-      globalStale: false,
-      marketContext: WEAK_MARKET_CTX,
-      symbols: [
-        {
-          symbol: '588000.SH',
-          name: '科创50ETF',
-          enabled: true,
-          snapshotValid: true,
-          price: 0.994,
-          prevClose: 1.0,
-          minuteIndex: 81,
-          cumVolume: cumV,
-          cumTurnover: cumT,
-          todayBars: t80Bars,
-        },
-      ],
+describe('独立平仓计时与撮合', () => {
+  it.each(['FWD', 'REV'] as const)('%s 均价线连续 5 根且满 15 分钟才触发', (side) => {
+    const bars = side === 'FWD' ? buildEntrySignalBars(46) : buildReverseSignalBars(46);
+    for (let k = 31; k <= 46; k++) patchBar(bars, k, { price: side === 'FWD' ? 0.996 : 1.004 });
+    const engine = new FusionStrategyEngine();
+    const market = side === 'FWD' ? OK_MARKET_CTX : WEAK_MARKET_CTX;
+    const events = replay(engine, bars, 29, 46, { market });
+    expect(events).toHaveLength(2);
+    expect(events[1]).toMatchObject({
+      minuteIndex: 46, eventType: side === 'FWD' ? 'FUSION_SELL' : 'FUSION_BUY',
+      fusionMeta: { signalMinuteIndex: 45, isEntry: false, tradeSide: side,
+        exitReason: side === 'FWD' ? 'ACT15_T2_VWAP_BREAK' : 'REV_RECLAIM_VWAP' },
     });
-    expect(blockedRev.triggeredEvents).toHaveLength(0);
-    expect(blockedRev.symbolStates['588000.SH'].statusHint).toBe('T+1已冻(今日禁再开)');
-
-    // 2) 次日开盘 T+1 交收恢复 availShares=1, frozenShares=0，允许正常反 T 卖开
-    const nextDayBars = buildReverseSignalBars(29);
-    const nextDayRev = engine.evaluate({
-      mode: 'LIVE',
-      phase: 'MORNING_SESSION',
-      tradeDate: '2026-12-28',
-      timestampMs: BASE_TS + 3 * 86_400_000,
-      globalStale: false,
-      marketContext: WEAK_MARKET_CTX,
-      symbols: [
-        {
-          symbol: '588000.SH',
-          name: '科创50ETF',
-          enabled: true,
-          snapshotValid: true,
-          price: 0.994,
-          prevClose: 1.0,
-          minuteIndex: 30,
-          cumVolume: nextDayBars[29].cumVolume,
-          cumTurnover: nextDayBars[29].cumTurnover,
-          todayBars: nextDayBars,
-        },
-      ],
-    });
-    expect(nextDayRev.triggeredEvents).toHaveLength(1);
-    expect(nextDayRev.triggeredEvents[0].fusionMeta?.tradeSide).toBe('REV');
-    expect(nextDayRev.triggeredEvents[0].fusionMeta?.isEntry).toBe(true);
   });
 
-  it('blocks reverse-T open at limit-down, defers buyback at limit-up until unblock, and enforces revRl2BullBlocked / toggle', () => {
-    const revBars = buildReverseSignalBars(29);
-
-    // 跌停拦截反 T 卖开
-    const limDnEngine = new FusionStrategyEngine();
-    const dnRes = limDnEngine.evaluate({
-      mode: 'LIVE',
-      phase: 'MORNING_SESSION',
-      tradeDate: '2026-12-25',
-      timestampMs: BASE_TS,
-      globalStale: false,
-      marketContext: WEAK_MARKET_CTX,
-      symbols: [
-        {
-          symbol: '588000.SH',
-          name: '科创50ETF',
-          enabled: true,
-          snapshotValid: true,
-          price: 0.8,
-          prevClose: 1.0,
-          minuteIndex: 30,
-          cumVolume: revBars[29].cumVolume,
-          cumTurnover: revBars[29].cumTurnover,
-          todayBars: revBars,
-        },
-      ],
+  it.each(['FWD', 'REV'] as const)('%s 硬止损不受宽限，退出遇无量、封板时顺延', (side) => {
+    const bars = side === 'FWD' ? buildEntrySignalBars(34) : buildReverseSignalBars(34);
+    patchBar(bars, 31, { price: side === 'FWD' ? 0.98 : 1.02 });
+    patchBar(bars, 32, { barVolume: 0 });
+    patchBar(bars, 33, { price: side === 'FWD' ? 0.8 : 1.2 });
+    const engine = new FusionStrategyEngine();
+    const entry = replay(engine, bars, 29, 30);
+    expect(entry).toHaveLength(1);
+    // 已卖开的反 T 即使关闭新开仓开关也应回补。
+    engine.updateConfig({ etfReverseEnabled: false });
+    expect(replay(engine, bars, 31, 33)).toHaveLength(0);
+    const restored = new FusionStrategyEngine({ etfReverseEnabled: false });
+    restored.hydrate(TODAY, structuredClone(engine.getPositions()), []);
+    const events = poll(restored, bars, 34).triggeredEvents;
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      minuteIndex: 34,
+      fusionMeta: { signalMinuteIndex: 31, exitReason: side === 'FWD' ? 'STOP_LOSS' : 'REV_STOP_LOSS' },
     });
-    expect(dnRes.triggeredEvents).toHaveLength(0);
-
-    // 涨停顺延反 T 买回并在开板首笔 tick 补发
-    const limUpEngine = new FusionStrategyEngine();
-    limUpEngine.recordManualEntry({
-      symbol: '588000.SH',
-      name: '科创50ETF',
-      tradeDate: '2026-12-25',
-      minuteIndex: 20,
-      price: 1.0,
-      side: 'REV',
-      nowMs: BASE_TS,
-    });
-    const locked = limUpEngine.evaluate({
-      mode: 'LIVE',
-      phase: 'MORNING_SESSION',
-      tradeDate: '2026-12-25',
-      timestampMs: BASE_TS + 3_000,
-      globalStale: false,
-      marketContext: WEAK_MARKET_CTX,
-      symbols: [
-        {
-          symbol: '588000.SH',
-          name: '科创50ETF',
-          enabled: true,
-          snapshotValid: true,
-          price: 1.2,
-          prevClose: 1.0,
-          minuteIndex: 30,
-          cumVolume: revBars[29].cumVolume,
-          cumTurnover: revBars[29].cumTurnover,
-          todayBars: revBars,
-        },
-      ],
-    });
-    expect(locked.triggeredEvents).toHaveLength(1);
-    expect(locked.triggeredEvents[0].eventType).toBe('FUSION_BUY');
-    expect(locked.triggeredEvents[0].fusionMeta?.limitBlocked).toBe(true);
-    expect(locked.symbolStates['588000.SH'].pendingExitReason).toBe('REV_STOP_LOSS');
-
-    const unblocked = limUpEngine.evaluate({
-      mode: 'LIVE',
-      phase: 'MORNING_SESSION',
-      tradeDate: '2026-12-25',
-      timestampMs: BASE_TS + 6_000,
-      globalStale: false,
-      marketContext: WEAK_MARKET_CTX,
-      symbols: [
-        {
-          symbol: '588000.SH',
-          name: '科创50ETF',
-          enabled: true,
-          snapshotValid: true,
-          price: 1.195,
-          prevClose: 1.0,
-          minuteIndex: 30,
-          cumVolume: revBars[29].cumVolume,
-          cumTurnover: revBars[29].cumTurnover,
-          todayBars: revBars,
-        },
-      ],
-    });
-    expect(unblocked.triggeredEvents).toHaveLength(1);
-    expect(unblocked.triggeredEvents[0].fusionMeta?.limitBlocked).toBe(false);
-    expect(unblocked.triggeredEvents[0].ruleKey).toContain('REV_BUY_UNBLOCK');
-    expect(unblocked.symbolStates['588000.SH'].inPosition).toBe(false);
-
-    // revRl2BullBlocked 与 etfReverseEnabled=false 均阻止反 T 卖开
-    const bullBlocked = new FusionStrategyEngine().evaluate({
-      mode: 'LIVE',
-      phase: 'MORNING_SESSION',
-      tradeDate: '2026-12-25',
-      timestampMs: BASE_TS,
-      globalStale: false,
-      marketContext: { ...WEAK_MARKET_CTX, revRl2BullBlocked: true },
-      symbols: [
-        {
-          symbol: '588000.SH',
-          name: '科创50ETF',
-          enabled: true,
-          snapshotValid: true,
-          price: 0.994,
-          prevClose: 1.0,
-          minuteIndex: 30,
-          cumVolume: revBars[29].cumVolume,
-          cumTurnover: revBars[29].cumTurnover,
-          todayBars: revBars,
-        },
-      ],
-    });
-    expect(bullBlocked.triggeredEvents).toHaveLength(0);
-
-    const revOff = new FusionStrategyEngine({ etfReverseEnabled: false }).evaluate({
-      mode: 'LIVE',
-      phase: 'MORNING_SESSION',
-      tradeDate: '2026-12-25',
-      timestampMs: BASE_TS,
-      globalStale: false,
-      marketContext: WEAK_MARKET_CTX,
-      symbols: [
-        {
-          symbol: '588000.SH',
-          name: '科创50ETF',
-          enabled: true,
-          snapshotValid: true,
-          price: 0.994,
-          prevClose: 1.0,
-          minuteIndex: 30,
-          cumVolume: revBars[29].cumVolume,
-          cumTurnover: revBars[29].cumTurnover,
-          todayBars: revBars,
-        },
-      ],
-    });
-    expect(revOff.triggeredEvents).toHaveLength(0);
   });
 
-  it('triggers REV_T1_NO_NEW_LOW, REV_T3_VOL_RECOVER, and REV_NEXT_DAY_FORCE_T1', () => {
-    // 1) REV_T1_NO_NEW_LOW: 卖开 1.000，反弹 >= 0.5% 至 1.006，回踩至 1.001（不破 0.999）维持 60 分钟均量比 <= 1.0
-    const t1Engine = new FusionStrategyEngine();
-    t1Engine.recordManualEntry({
-      symbol: '588000.SH',
-      name: '科创50ETF',
-      tradeDate: '2026-12-25',
-      minuteIndex: 20,
-      price: 1.0,
-      side: 'REV',
-      nowMs: BASE_TS,
+  it('正 T 平高重置移动止盈时钟，回落 1.5% 后仍需等待 15 个交易分钟', () => {
+    const bars = buildEntrySignalBars(51);
+    for (const t of [31, 35]) patchBar(bars, t, { price: 1.022 });
+    const events = replay(new FusionStrategyEngine(), bars, 29, 51);
+    expect(events).toHaveLength(2);
+    expect(events[1]).toMatchObject({
+      minuteIndex: 51, fusionMeta: { signalMinuteIndex: 50, exitReason: 'TRAILING_DRAWDOWN' },
     });
-    const t1Prices = (t: number) => (t <= 20 ? 1.0 : t <= 25 ? 1.006 : 1.001);
-    const t1Bars = makeBars(
-      Array.from({ length: 87 }, () => 100),
-      t1Prices,
-      () => 1.001
-    );
-    let t1Exit: string | null = null;
-    for (let t = 21; t <= 86; t++) {
-      const r = t1Engine.evaluate({
-        mode: 'LIVE',
-        phase: 'MORNING_SESSION',
-        tradeDate: '2026-12-25',
-        timestampMs: BASE_TS + t * 60_000,
-        globalStale: false,
-        marketContext: WEAK_MARKET_CTX,
-        symbols: [
-          {
-            symbol: '588000.SH',
-            name: '科创50ETF',
-            enabled: true,
-            snapshotValid: true,
-            price: t1Prices(t),
-            prevClose: 1.0,
-            minuteIndex: t + 1,
-            cumVolume: t1Bars[t].cumVolume,
-            cumTurnover: t1Bars[t].cumTurnover,
-            todayBars: t1Bars.slice(0, t + 1),
-          },
-        ],
-      });
-      if (r.triggeredEvents.length > 0) {
-        t1Exit = r.triggeredEvents[0].fusionMeta?.exitReason ?? null;
-        expect(t).toBe(86);
-        break;
-      }
+  });
+
+  it('缩量看成交份额，平高不重算，随后回落连续 3 根即发信号', () => {
+    const bars = buildEntrySignalBars(36);
+    for (let t = 0; t <= 32; t++) patchBar(bars, t, { barVolume: t < 17 ? 100 : 50 });
+    patchBar(bars, 31, { price: 1.012 });
+    patchBar(bars, 32, { price: 1.012, barVolume: 1000 });
+    const events = replay(new FusionStrategyEngine(), bars, 29, 36);
+    expect(events).toHaveLength(2);
+    expect(events[1]).toMatchObject({
+      minuteIndex: 36, fusionMeta: { signalMinuteIndex: 35, exitReason: 'SHRINK_BREAKOUT' },
+    });
+  });
+
+  it('缩量退出至迟 14:56 成交，逾时失效，其余退出可继续顺延', () => {
+    const bars = buildEntrySignalBars(236);
+    for (let k = 201; k <= 230; k++) patchBar(bars, k, { barVolume: k < 216 ? 100 : 50 });
+    patchBar(bars, 230, { price: 1.012 });
+    patchBar(bars, 234, { barVolume: 0 });
+    const run = () => replay(new FusionStrategyEngine(), bars, 29, 236);
+    expect(run()[1]).toMatchObject({ minuteIndex: 235, fusionMeta: { exitReason: 'SHRINK_BREAKOUT' } });
+    patchBar(bars, 235, { barVolume: 0 });
+    expect(run()).toHaveLength(1);
+    patchBar(bars, 234, { price: 0.97 });
+    expect(run()[1]).toMatchObject({ minuteIndex: 236, fusionMeta: { exitReason: 'STOP_LOSS' } });
+  });
+
+  it('反 T 深跌后反弹以最低价为基准，跨交易日延续低点', () => {
+    const engine = new FusionStrategyEngine();
+    const bars = buildReverseSignalBars(31);
+    patchBar(bars, 31, { price: 0.958 });
+    expect(replay(engine, bars, 29, 31)).toHaveLength(1);
+    const next = flat(0.962);
+    const events = replay(engine, next, 0, 1, { date: NEXT });
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      minuteIndex: 1, fusionMeta: { signalMinuteIndex: 0, exitReason: 'REV_DEEP_REBOUND' },
+    });
+  });
+
+  it.each(['FWD', 'REV'] as const)('%s 二冲或二探计时含首尾，45/60 分钟分开判断', (side) => {
+    const bars = side === 'FWD' ? buildEntrySignalBars(93) : buildReverseSignalBars(93);
+    const sign = side === 'FWD' ? 1 : -1;
+    patchBar(bars, 31, { price: 1 - sign * 0.001 });
+    for (let k = 32; k <= 93; k++) patchBar(bars, k, { price: 1 + sign * 0.005, barTurnover: 10 });
+    const market = side === 'FWD' ? OK_MARKET_CTX : WEAK_MARKET_CTX;
+    const events = replay(new FusionStrategyEngine(), bars, 29, 93, { market });
+    expect(events).toHaveLength(2);
+    const signal = side === 'FWD' ? 77 : 92;
+    expect(events[1]).toMatchObject({
+      minuteIndex: signal + 1,
+      fusionMeta: { signalMinuteIndex: signal, exitReason: side === 'FWD' ? 'RETEST_45' : 'REV_T1_NO_NEW_LOW' },
+    });
+  });
+
+  it.each(['FWD', 'REV'] as const)('%s 午后才允许上午极值与大盘斜率共同退出', (side) => {
+    const bars = side === 'FWD' ? buildEntrySignalBars(121) : buildReverseSignalBars(121);
+    const engine = new FusionStrategyEngine();
+    expect(replay(engine, bars, 29, 118)).toHaveLength(1);
+    const market = side === 'FWD' ? WEAK_MARKET_CTX : OK_MARKET_CTX;
+    const events = replay(engine, bars, 119, 121, { market });
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      minuteIndex: 121,
+      fusionMeta: { signalMinuteIndex: 120, exitReason: side === 'FWD' ? 'ACT15_T3_VOL_STALL' : 'REV_T3_VOL_RECOVER' },
+    });
+  });
+
+  it('仅指定样本末日才于首日 14:55 强平，正常隔夜至次日 14:56 平仓', () => {
+    const bars = buildReverseSignalBars(239);
+    const engine = new FusionStrategyEngine();
+    expect(replay(engine, bars, 29, 239)).toHaveLength(1);
+    const next = replay(engine, flat(0.994), 0, 235, { date: NEXT });
+    expect(next).toHaveLength(1);
+    expect(next[0]).toMatchObject({
+      minuteIndex: 235, fusionMeta: { signalMinuteIndex: 234, exitReason: 'REV_NEXT_DAY_FORCE_T1' },
+    });
+    const force = replay(new FusionStrategyEngine(), bars, 29, 235, { forceFinal: true });
+    expect(force[1]).toMatchObject({
+      minuteIndex: 235, fusionMeta: { signalMinuteIndex: 234, exitReason: 'REV_EOD_FORCE_T0' },
+    });
+  });
+
+  it('15:00 首次止损不会同分钟成交，次日 09:31 使用新日价格', () => {
+    const engine = new FusionStrategyEngine();
+    const bars = buildEntrySignalBars(239);
+    patchBar(bars, 239, { price: 0.975 });
+    expect(replay(engine, bars, 29, 239)).toHaveLength(1);
+    const events = poll(engine, flat(0.978), 0, { date: NEXT }).triggeredEvents;
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      tradeDate: NEXT, minuteIndex: 0,
+      fusionMeta: { signalDate: TODAY, signalMinuteIndex: 239, triggerPrice: 0.978, exitReason: 'STOP_LOSS' },
+    });
+  });
+});
+
+describe('独立引擎的会话边界与兼容性', () => {
+  function signalAt(at: number) {
+    const amounts = Array.from({ length: 240 }, (_, t) => {
+      if (t >= at - 9 && t <= at - 5) return 50;
+      if (t >= at - 4 && t <= at) return 160;
+      return 100;
+    });
+    return makeBars(amounts, (t) => t < at ? 1 : 1.005);
+  }
+
+  it('11:30 信号在 13:01 成交，14:30 仍可开仓，14:31 的新信号不再参与', () => {
+    for (const t of [119, 209]) {
+      const events = replay(new FusionStrategyEngine(), signalAt(t), t, t + 1);
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({ minuteIndex: t + 1, fusionMeta: { signalMinuteIndex: t } });
     }
-    expect(t1Exit).toBe('REV_T1_NO_NEW_LOW');
+    expect(replay(new FusionStrategyEngine(), signalAt(210), 210, 211)).toHaveLength(0);
+  });
 
-    // 2) REV_T3_VOL_RECOVER: 午后逼近上午低点且大盘 5d 量能斜率 >= +0.01
-    const t3Engine = new FusionStrategyEngine();
-    t3Engine.recordManualEntry({
-      symbol: '588000.SH',
-      name: '科创50ETF',
-      tradeDate: '2026-12-25',
-      minuteIndex: 60,
-      price: 1.0,
-      side: 'REV',
-      nowMs: BASE_TS,
-    });
-    const t3Bars = makeBars(
-      Array.from({ length: 121 }, () => 100),
-      (t) => (t === 80 ? 0.96 : t === 120 ? 0.9605 : 0.99),
-      () => 0.99
-    );
-    const t3Res = t3Engine.evaluate({
-      mode: 'LIVE',
-      phase: 'AFTERNOON_SESSION',
-      tradeDate: '2026-12-25',
-      timestampMs: BASE_TS,
-      globalStale: false,
-      marketContext: { ...WEAK_MARKET_CTX, mktCumSlope5d: 0.015 },
-      symbols: [
-        {
-          symbol: '588000.SH',
-          name: '科创50ETF',
-          enabled: true,
-          snapshotValid: true,
-          price: 0.9605,
-          prevClose: 1.0,
-          minuteIndex: 121,
-          cumVolume: t3Bars[120].cumVolume,
-          cumTurnover: t3Bars[120].cumTurnover,
-          todayBars: t3Bars,
-        },
-      ],
-    });
-    expect(t3Res.triggeredEvents).toHaveLength(1);
-    expect(t3Res.triggeredEvents[0].fusionMeta?.exitReason).toBe('REV_T3_VOL_RECOVER');
+  it('老版本开仓记录去重，不阻挡另一方向', () => {
+    const engine = new FusionStrategyEngine();
+    engine.hydrate(TODAY, [], [`FUSION:${ETF}:BUY:${TODAY}:E1`]);
+    const events = replay(engine, twoSignals(), 29, 60);
+    expect(events).toHaveLength(1);
+    expect(events[0].fusionMeta).toMatchObject({ tradeSide: 'REV', isEntry: true });
+  });
 
-    // 3) REV_NEXT_DAY_FORCE_T1: 次日 14:54 强买
-    const forceEngine = new FusionStrategyEngine();
-    forceEngine.recordManualEntry({
-      symbol: '588000.SH',
-      name: '科创50ETF',
-      tradeDate: '2026-12-24',
-      minuteIndex: 50,
-      price: 1.0,
-      side: 'REV',
-      nowMs: BASE_TS - 86_400_000,
-    });
-    const forceBars = makeBars(
-      Array.from({ length: 235 }, () => 100),
-      () => 0.99,
-      () => 1.0
-    );
-    const forceRes = forceEngine.evaluate({
-      mode: 'LIVE',
-      phase: 'AFTERNOON_SESSION',
-      tradeDate: '2026-12-25',
-      timestampMs: BASE_TS,
-      globalStale: false,
-      marketContext: WEAK_MARKET_CTX,
-      symbols: [
-        {
-          symbol: '588000.SH',
-          name: '科创50ETF',
-          enabled: true,
-          snapshotValid: true,
-          price: 0.99,
-          prevClose: 1.0,
-          minuteIndex: 235,
-          cumVolume: forceBars[234].cumVolume,
-          cumTurnover: forceBars[234].cumTurnover,
-          todayBars: forceBars,
-        },
-      ],
-    });
-    expect(forceRes.triggeredEvents).toHaveLength(1);
-    expect(forceRes.triggeredEvents[0].fusionMeta?.exitReason).toBe('REV_NEXT_DAY_FORCE_T1');
+  it('断线期间仅补算已下达的开仓和退出，不用最新价替代历史成交价', () => {
+    const engine = new FusionStrategyEngine();
+    const bars = buildEntrySignalBars(38);
+    poll(engine, bars, 29);
+    patchBar(bars, 31, { price: 0.97 });
+    patchBar(bars, 32, { price: 0.975 });
+    const recovered = poll(engine, bars, 38).triggeredEvents;
+    expect(recovered.map(({ minuteIndex, fusionMeta }) => [minuteIndex, fusionMeta?.triggerPrice]))
+      .toEqual([[30, 1.006], [32, 0.975]]);
+    expect(poll(engine, bars, 38).triggeredEvents).toHaveLength(0);
+  });
+
+  it('隔夜正 T 平仓后还能用成交分钟的收盘信号开第二天的新正 T', () => {
+    const engine = new FusionStrategyEngine();
+    replay(engine, buildEntrySignalBars(30), 29, 30);
+    const next = buildEntrySignalBars(30);
+    for (let t = 24; t <= 28; t++) patchBar(next, t, { price: 0.997 });
+    const events = replay(engine, next, 0, 30, { date: NEXT });
+    const entries = events.filter((e) => e.fusionMeta?.tradeSide === 'FWD');
+    expect(entries.map((e) => [e.minuteIndex, e.fusionMeta?.isEntry, e.fusionMeta?.signalMinuteIndex]))
+      .toEqual([[29, false, 28], [30, true, 29]]);
+    expect(events.filter((e) => e.fusionMeta?.tradeSide === 'REV')).toMatchObject([
+      { minuteIndex: 29, fusionMeta: { isEntry: true, signalMinuteIndex: 28 } },
+    ]);
+  });
+
+  it('正 T 平仓与反 T 开仓可在同一分钟分别产生成交', () => {
+    const engine = new FusionStrategyEngine();
+    const bars = twoSignals();
+    // 正 T 于 59 硬止损，同时反 T 于 59 出现卖开机会。
+    patchBar(bars, 59, { price: 0.985 });
+    patchBar(bars, 60, { price: 0.986 });
+    const events = replay(engine, bars, 29, 60).filter((e) => e.minuteIndex === 60);
+    expect(events).toHaveLength(2);
+    expect(events.every((e) => e.eventType === 'FUSION_SELL')).toBe(true);
+    expect(new Set(events.map((e) => e.fusionMeta?.tradeSide))).toEqual(new Set(['FWD', 'REV']));
+    expect(new Set(events.map((e) => e.ruleKey)).size).toBe(2);
   });
 });

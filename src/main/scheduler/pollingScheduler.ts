@@ -270,8 +270,8 @@ export class PollingScheduler {
     return this.db.getFusionPositions();
   }
 
-  clearFusionPosition(symbol: string): FusionPositionRow[] {
-    this.stateBuilder.clearFusionPosition(symbol, this.nowFn());
+  clearFusionPosition(symbol: string, side?: 'FWD' | 'REV'): FusionPositionRow[] {
+    this.stateBuilder.clearFusionPosition(symbol, this.nowFn(), side);
     this.configRevision += 1;
     return this.db.getFusionPositions();
   }
@@ -614,6 +614,7 @@ export class PollingScheduler {
 
     // 7. 调用 src/core/ 引擎计算最新全量看板状态并推送回调
     const state = this.stateBuilder.buildDashboardState({
+      justClosedSession,
       mode,
       phase,
       nowMs,

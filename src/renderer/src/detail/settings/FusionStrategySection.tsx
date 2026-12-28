@@ -1,11 +1,7 @@
 import { useState } from 'react';
-import {
-  DEFAULT_FUSION_STRATEGY_CONFIG,
-  getFusionPresetConfig,
-} from '../../../../core/fusionStrategyEngine';
+import { DEFAULT_FUSION_STRATEGY_CONFIG } from '../../../../core/fusionStrategyEngine';
 import type {
   FusionStrategyConfig,
-  FusionStrategyPreset,
   FusionTradeSide,
   MonitorConfig,
 } from '../../../../shared/types';
@@ -16,7 +12,7 @@ export interface FusionStrategySectionProps {
   onApplyMonitorPatch: (patch: Partial<MonitorConfig>) => Promise<void>;
 }
 
-/** 设置页：ETF 双 T 互斥 & 个股纯正 T 实时策略与置顶弹窗配置 */
+/** ETF 正反 T 独立跟踪，个股只做正 T。 */
 export function FusionStrategySection({
   monitorConfig,
   savingMonitor,
@@ -28,18 +24,9 @@ export function FusionStrategySection({
   const [simBusy, setSimBusy] = useState(false);
 
   const patchFusion = async (patch: Partial<FusionStrategyConfig>) => {
-    const base =
-      patch.preset && patch.preset !== cfg.preset
-        ? {
-            ...getFusionPresetConfig(patch.preset),
-            enabled: cfg.enabled,
-            popupWindowEnabled: cfg.popupWindowEnabled,
-            etfReverseEnabled: cfg.etfReverseEnabled,
-          }
-        : cfg;
     await onApplyMonitorPatch({
       fusionStrategy: {
-        ...base,
+        ...cfg,
         ...patch,
       },
     });
@@ -65,9 +52,9 @@ export function FusionStrategySection({
   return (
     <section className="panel-card">
       <h2 className="panel-title">
-        <span>做 T 实时策略与置顶弹窗（ETF 双 T 互斥 / 个股纯正 T）</span>
+        <span>做 T 实时策略与置顶弹窗</span>
         <span className="badge badge-compact badge-flat">
-          {cfg.preset === 'same_freq' ? '低回撤版' : '冠军版 high_avg_ref'}
+          fusion-12.28
         </span>
       </h2>
 
@@ -75,7 +62,7 @@ export function FusionStrategySection({
         <div>
           <div className="setting-label">启用自选标的做 T 实时监控</div>
           <div className="setting-desc">
-            自动按标的类别分流：<strong>场内 ETF</strong> 运行 <code>etf_dual_t_mutex</code>（正反 T 单户 T+1 互斥），<strong>A 股个股</strong> 仅运行 <code>fusion_high_avg_ref</code>（纯正 T）。底层自动补采上证50/中证1000 代理黄白剪刀差。
+            场内 ETF 独立跟踪正 T #4249 与反 T #258665。A 股个股保留原有买入条件，只按正 T #4249 跟踪卖点。信号按分钟收盘判断，最早在下一交易分钟模拟成交，<strong>不会自动下单</strong>。
           </div>
         </div>
         <label className="inline-check">
@@ -91,9 +78,9 @@ export function FusionStrategySection({
 
       <div className="setting-row">
         <div>
-          <div className="setting-label">ETF 启用反 T 卖开（常开互斥）</div>
+          <div className="setting-label">ETF 启用反 T 卖开</div>
           <div className="setting-desc">
-            仅对场内 ETF 生效（需持有底仓，严禁用于个股）：放量砸破均价线提示先卖后买，与正 T 共享单户 T+1 份额互不打架。单边暴涨主题 ETF 可按需关闭。
+            正 T 先买后卖，反 T 先卖已有底仓再买回。两个方向可同时持仓，各自每天最多开仓一次，分别按 30% 目标权重测算。每侧独立遵守 T+1，实际操作需核对可卖份额和现金。
           </div>
         </div>
         <label className="inline-check">
@@ -125,40 +112,14 @@ export function FusionStrategySection({
         </label>
       </div>
 
-      <div className="setting-row">
-        <div>
-          <div className="setting-label">策略参数预设</div>
-          <div className="setting-desc">
-            冠军版（<code>high_avg_ref</code>）：<code>d1=15 / d2=10 / buf=0.2% / t_wait=60m</code>；低回撤版（<code>same_freq</code>）：<code>buf=0.1% / t_wait=45m</code>。
-          </div>
-        </div>
-        <div className="segmented-group">
-          {(
-            [
-              ['high_avg_ref', '冠军版'],
-              ['same_freq', '低回撤版'],
-            ] as readonly [FusionStrategyPreset, string][]
-          ).map(([val, label]) => (
-            <button
-              key={val}
-              type="button"
-              className={`seg-btn ${cfg.preset === val ? 'active' : ''}`}
-              disabled={savingMonitor}
-              onClick={() => void patchFusion({ preset: val })}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      </div>
-
       <div className="setting-row setting-row-stack">
-        <div className="setting-label">核心规则快照（自动按 ETF / 个股分流）</div>
+        <div className="setting-label">ETF 固定规则</div>
         <div className="setting-desc">
-          开仓窗 <code>09:45–14:30</code> · 滚动量比 <code>{cfg.etfShrinkTh} → {cfg.etfExpandTh}x</code>（跃升 ≥ {cfg.etfTurnDelta}，上限 {cfg.etfSpikeCap}x）·
-          正 T 硬止损 <strong>{(cfg.stopLoss * 100).toFixed(1)}%</strong> / ETF 反 T 防卖飞 <strong>+{Math.abs(cfg.revStopLoss * 100).toFixed(1)}%</strong> ·
-          宽限 <code>D1 {cfg.d1Grace}m / D2 {cfg.d2Grace}m</code> · 缓冲 <code>{(cfg.vwapBuf * 100).toFixed(2)}% × {cfg.vwapConfirm}m</code> ·
-          二次试探 <code>{cfg.tWait}m</code> · 最晚次日 <code>14:54</code> 强平 · 同日平仓后按 T+1 冻结禁再开。
+          开仓信号时段 09:45–14:30。两侧均有 2% 止损、均价线连续 5 分钟确认及午后量价条件。最迟下一交易日 14:55 发出退出信号。
+          <br />
+          正 T 卖出检查 45 / 60 分钟二冲失败、高点回落与缩量创新高后回落。
+          <br />
+          反 T 买回检查 60 分钟二探失败，或下跌至少 3.5% 后从低点反弹 0.4%。
         </div>
       </div>
 

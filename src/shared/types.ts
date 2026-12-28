@@ -28,8 +28,8 @@ export type AlertEventType = 'VOLUME_SLOPE' | ThresholdAlertRuleType | 'FUSION_B
 /** Fusion 做 T 策略预设版本 */
 export type FusionStrategyPreset = 'high_avg_ref' | 'same_freq';
 
-/** 按标的类别自动分流的策略标识（ETF 双向互斥 / 个股纯正 T） */
-export type FusionStrategyId = 'etf_dual_t_mutex' | 'fusion_high_avg_ref';
+/** 前两个为当前策略，后两个用于读取历史告警。 */
+export type FusionStrategyId = 'fusion-12.28' | 'stock_4249' | 'etf_dual_t_mutex' | 'fusion_high_avg_ref';
 
 /** 做 T 交易方向（FWD=正T先买后卖，REV=反T先卖后买） */
 export type FusionTradeSide = 'FWD' | 'REV';
@@ -42,6 +42,10 @@ export type FusionOvernightGate = 'always' | 'above_vwap';
 
 /** Fusion 做 T 出场原因枚举 */
 export type FusionExitReason =
+  | 'RETEST_45'
+  | 'TRAILING_DRAWDOWN'
+  | 'SHRINK_BREAKOUT'
+  | 'REV_DEEP_REBOUND'
   | 'STOP_LOSS'
   | 'ACT15_T2_VWAP_BREAK'
   | 'ACT15_T1_NO_NEW_HIGH'
@@ -56,7 +60,7 @@ export type FusionExitReason =
   | 'REV_NEXT_DAY_FORCE_T1'
   | 'REV_EOD_FORCE_T0';
 
-/** Fusion 做 T 策略全局配置（对齐 fusion_high_avg_ref.py 与 etf_dual_t_mutex.py） */
+/** 兼容旧版配置文件。固定策略仅沿用全局开关、弹窗开关、ETF 反 T 开关。 */
 export interface FusionStrategyConfig {
   enabled: boolean;
   popupWindowEnabled: boolean;
@@ -93,7 +97,7 @@ export interface FusionStrategyConfig {
   maxHoldDays: number;
   overnightGate: FusionOvernightGate;
   enforceLimits: boolean;
-  /** ETF 专用：是否开启反 T 卖开（默认 true 常开互斥；单边高弹性主题 ETF 可按需关闭） */
+  /** 仅控制新的反 T 卖开，不影响已有反 T 的回补。 */
   etfReverseEnabled: boolean;
   revShrinkTh: number;
   revExpandTh: number;
@@ -128,6 +132,9 @@ export interface FusionAlertMeta {
   tradeSide?: FusionTradeSide;
   /** 是否为开仓信号（正T买入=true，反T卖开=true；平仓=false） */
   isEntry?: boolean;
+  signalDate?: string;
+  signalMinuteIndex?: number;
+  targetWeight?: number;
   triggerPrice: number;
   vwap: number | null;
   etfRoll5: number | null;
@@ -142,13 +149,42 @@ export interface FusionAlertMeta {
   invalidation: string;
 }
 
-/** fusion_positions 表记录（跨重启与隔夜 T+1 实盘单户互斥持仓状态跟踪） */
+export interface FusionSignalTime {
+  date: string;
+  minute: number;
+}
+
+export interface FusionRetest {
+  wait: 45 | 60;
+  reference: number;
+  other: number | null;
+  armed: boolean;
+  start: number | null;
+  extreme: number;
+  total: number;
+  count: number;
+}
+
+/** 分方向持久化。峰值时钟按交易分钟计，跨日不包含午休和隔夜。 */
+export interface FusionTracking {
+  order?: FusionSignalTime & { summary: string };
+  exit?: FusionSignalTime;
+  shrinkExit?: FusionSignalTime;
+  peak?: number;
+  peakAt?: number;
+  shrinkAt?: number;
+  retraces?: number;
+  probes?: FusionRetest[];
+}
+
+/** fusion_positions 按 (symbol, side) 独立交收与恢复。 */
 export interface FusionPositionRow {
+  tracking?: FusionTracking;
   symbol: string;
   name: string;
   status: 'OPEN' | 'CLOSED';
   side: FusionTradeSide;
-  /** 单户 1 份底仓 + 1 份现金口径下当前可卖份额（ETF 互斥交收用） */
+  /** 本方向可卖底仓，不能借用另一方向的份额。 */
   availShares: number;
   /** 当日新买处于 T+1 冻结态份额 */
   frozenShares: number;
@@ -191,6 +227,7 @@ export interface FusionPositionRow {
 
 /** 单只自选股实时 Fusion 做 T 状态视图（供 HUD 与自选股列表展示） */
 export interface FusionSymbolLiveState {
+  bySide?: Partial<Record<FusionTradeSide, FusionSymbolLiveState>>;
   enabled: boolean;
   strategyId: FusionStrategyId | null;
   inPosition: boolean;

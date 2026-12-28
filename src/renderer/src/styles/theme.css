@@ -1050,6 +1050,7 @@ body,
   background: rgba(13, 17, 23, 0.72);
   border: 1px solid rgba(139, 148, 158, 0.2);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   font-size: 12px;
@@ -1082,6 +1083,8 @@ body,
 .wl-col-quote {
   flex: 1;
   display: flex;
+  flex-wrap: wrap;
+  min-width: 220px;
   align-items: center;
   gap: 10px;
   font-variant-numeric: tabular-nums;
@@ -1089,8 +1092,40 @@ body,
 
 .wl-col-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+}
+
+.wl-fusion-actions,
+.wl-fusion-leg,
+.fusion-chart-key,
+.hud-fusion-positions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.wl-fusion-actions {
+  flex: 1 0 100%;
+  padding-left: 26px;
+  gap: 6px 18px;
+}
+
+.fusion-chart-key {
+  color: var(--text-secondary);
+  font-size: 11px;
+  gap: 4px 12px;
+  margin-bottom: 6px;
+}
+
+.hud-fusion-positions {
+  grid-column: 1 / -1;
+}
+
+.hud-fusion-positions:empty {
+  display: none;
 }
 
 /* 弹窗 */
@@ -2304,6 +2339,7 @@ body,
 
 .fusion-popup-card {
   flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -2337,13 +2373,14 @@ body,
   display: flex;
   align-items: center;
   gap: 6px;
+  white-space: nowrap;
 }
 
 .fusion-popup-pill {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
+  flex: 0 0 30px;
   height: 20px;
   border-radius: 5px;
   font-size: 12px;
@@ -2407,8 +2444,8 @@ body,
 .fusion-popup-body {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  margin: 6px 0;
+  gap: 4px;
+  margin: 4px 0;
 }
 
 .fusion-popup-stock {
@@ -2420,6 +2457,9 @@ body,
 .fusion-popup-stock strong {
   font-size: 16px;
   font-weight: 700;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
 }
 
 .fusion-popup-symbol {
