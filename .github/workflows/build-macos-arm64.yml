@@ -1,0 +1,219 @@
+name: Build macOS ARM64 App
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 打包产物类型（app=仅 .app 压缩包，dmg=仅 .dmg 镜像，both=同时产出）
+        required: true
+        default: app
+        type: choice
+        options:
+          - app
+          - dmg
+          - both
+      run_tests:
+        description: 打包前是否执行 typecheck 与单元测试
+        required: false
+        default: true
+        type: boolean
+      version:
+        description: 可选版本号覆盖（留空则优先取当前 v* 标签，否则取 package.json）
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-macos-arm64-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-macos-arm64:
+    name: Build macOS ARM64 (${{ inputs.target || 'app' }})
+    runs-on: macos-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Verify runner architecture
+        shell: bash
+        run: |
+          RUNNER_ARCH="$(uname -m)"
+          echo "macOS version: $(sw_vers -productVersion) | arch: ${RUNNER_ARCH}"
+          if [ "${RUNNER_ARCH}" != "arm64" ]; then
+            echo "::warning::Current runner arch is ${RUNNER_ARCH}; still cross-packaging arm64 artifact."
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Resolve package version
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const semver = /^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/;
+            const pick = (v) => {
+              if (!v) return null;
+              const m = semver.exec(String(v).trim());
+              return m ? m[1] : null;
+            };
+            const inputRaw = (process.env.INPUT_VERSION || "").trim();
+            if (inputRaw && !pick(inputRaw)) {
+              console.error(`Invalid version override: ${inputRaw}`);
+              process.exit(1);
+            }
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const version =
+              pick(inputRaw) ||
+              pick(process.env.REF_NAME) ||
+              pick(pkg.version) ||
+              "0.1.0";
+            const source = pick(inputRaw)
+              ? "workflow input"
+              : pick(process.env.REF_NAME)
+                ? `ref ${process.env.REF_NAME}`
+                : "package.json";
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`);
+            console.log(`Resolved version: ${version} (source: ${source})`);
+          '
+
+      - name: Typecheck
+        if: inputs.run_tests != false
+        run: npm run typecheck
+
+      - name: Run unit tests
+        if: inputs.run_tests != false
+        run: npm run test
+
+      - name: Build application bundles
+        run: npm run build
+
+      - name: Package macOS ARM64 artifact
+        env:
+          # 未配置 Apple Developer 签名证书时禁用自动发现，避免打包失败
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+          TARGET_MODE: ${{ inputs.target || 'app' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf release dist-artifacts
+          mkdir -p dist-artifacts
+
+          if [ "${TARGET_MODE}" = "app" ] || [ "${TARGET_MODE}" = "both" ]; then
+            ./node_modules/.bin/electron-builder \
+              --mac dir \
+              --arm64 \
+              --publish never \
+              -c.extraMetadata.version="${APP_VERSION}"
+
+            APP_PATH="$(find release/mac-arm64 -maxdepth 1 -name '*.app' -print -quit)"
+            if [ -z "${APP_PATH}" ] || [ ! -d "${APP_PATH}" ]; then
+              echo "::error::Expected .app bundle not found under release/mac-arm64/"
+              exit 1
+            fi
+
+            EXEC_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${APP_PATH}/Contents/Info.plist")"
+            BIN_PATH="${APP_PATH}/Contents/MacOS/${EXEC_NAME}"
+            ARCH_INFO="$(file "${BIN_PATH}")"
+            echo "App bundle: ${APP_PATH}"
+            echo "Executable: ${ARCH_INFO}"
+            if ! echo "${ARCH_INFO}" | grep -q "arm64"; then
+              echo "::error::Built binary is not arm64: ${ARCH_INFO}"
+              exit 1
+            fi
+
+            # 使用 macOS 原生 ditto 压缩 .app，保留符号链接、资源分叉与可执行权限位
+            APP_ZIP="dist-artifacts/ashare-volpulse-${APP_VERSION}-mac-arm64-app.zip"
+            ditto -c -k --sequesterRsrc --keepParent "${APP_PATH}" "${APP_ZIP}"
+
+            if [ "${TARGET_MODE}" = "both" ]; then
+              ./node_modules/.bin/electron-builder \
+                --mac dmg \
+                --arm64 \
+                --prepackaged "${APP_PATH}" \
+                --publish never \
+                -c.extraMetadata.version="${APP_VERSION}"
+            fi
+          elif [ "${TARGET_MODE}" = "dmg" ]; then
+            ./node_modules/.bin/electron-builder \
+              --mac dmg \
+              --arm64 \
+              --publish never \
+              -c.extraMetadata.version="${APP_VERSION}"
+          else
+            echo "::error::Unsupported target mode: ${TARGET_MODE}"
+            exit 1
+          fi
+
+          if [ "${TARGET_MODE}" = "dmg" ] || [ "${TARGET_MODE}" = "both" ]; then
+            DMG_COUNT="$(find release -maxdepth 1 -name '*-mac-arm64.dmg' | wc -l | tr -d ' ')"
+            if [ "${DMG_COUNT}" -eq 0 ]; then
+              echo "::error::Expected arm64 .dmg artifact not found under release/"
+              exit 1
+            fi
+            cp release/*-mac-arm64.dmg dist-artifacts/
+          fi
+
+          (
+            cd dist-artifacts
+            shopt -s nullglob
+            ARTIFACT_FILES=(*.zip *.dmg)
+            if [ "${#ARTIFACT_FILES[@]}" -eq 0 ]; then
+              echo "::error::No packaged artifacts found in dist-artifacts/"
+              exit 1
+            fi
+            shasum -a 256 "${ARTIFACT_FILES[@]}" > ../SHA256SUMS.txt
+            mv ../SHA256SUMS.txt ./SHA256SUMS.txt
+            echo "=== Artifacts & SHA256 ==="
+            ls -lh
+            cat SHA256SUMS.txt
+          )
+
+      - name: Write job summary
+        if: success()
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+          TARGET_MODE: ${{ inputs.target || 'app' }}
+        shell: bash
+        run: |
+          {
+            echo "### macOS ARM64 打包完成"
+            echo ""
+            echo "- **版本**: \`${APP_VERSION}\`"
+            echo "- **目标类型**: \`${TARGET_MODE}\`"
+            echo "- **签名状态**: 未签名（\`identity: null\`）"
+            echo "- **本地打开提示**: 首次打开若触发 Gatekeeper「已损坏 / 无法验证开发者」，请执行："
+            echo '  ```bash'
+            echo '  xattr -cr "/Applications/A股能量看板.app"'
+            echo '  ```'
+            echo ""
+            echo "#### SHA256"
+            echo '```text'
+            cat dist-artifacts/SHA256SUMS.txt
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload macOS ARM64 artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: ashare-volpulse-${{ steps.meta.outputs.version }}-mac-arm64-${{ inputs.target || 'app' }}
+          path: dist-artifacts/
+          if-no-files-found: error
+          retention-days: 14
