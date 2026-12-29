@@ -33,7 +33,7 @@ concurrency:
 jobs:
   build-macos-arm64:
     name: Build macOS ARM64 (${{ inputs.target || 'app' }})
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 20
 
     steps:
