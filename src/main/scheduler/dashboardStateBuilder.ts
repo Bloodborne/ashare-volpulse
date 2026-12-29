@@ -2,10 +2,13 @@ import {
   AlertEngine,
   DEFAULT_BASELINE_MODE,
   DEFAULT_ENERGY_CONFIG,
+  DEFAULT_FUSION_STRATEGY_CONFIG,
+  FusionStrategyEngine,
   ThresholdAlertEngine,
   aggregateMarketTotalAuction,
   aggregateMarketTotalSeries,
   aggregateMarketTotalSnapshot,
+  computeMarketFusionContext,
   createBaselineMeta,
   evaluateEnergy,
   formatBaselineCopy,
@@ -16,6 +19,8 @@ import {
   type BaselineMode,
   type CybScopeGroup,
   type EnergyEngineConfig,
+  type FusionBarPoint,
+  type FusionSymbolEvaluationInput,
   type IntradayPredictionProfile,
   type MarketPhase,
   type MultiDayBaselineResult,
@@ -48,6 +53,9 @@ import type {
   CalendarSource,
   CollectorMode,
   CollectorStatus,
+  FusionDashboardState,
+  FusionPositionRow,
+  FusionStrategyConfig,
   ManagedIndexThresholdMap,
   MarketDashboardState,
   MarketThresholdRules,
@@ -59,6 +67,7 @@ import type {
 import type { AppDatabase } from '../storage/database';
 import {
   parseWatchlistAlertOverride,
+  parseWatchlistFusionEnabled,
   parseWatchlistThresholdRules,
 } from '../storage/watchlistService';
 import {
@@ -90,11 +99,14 @@ export interface DashboardStateBuilderOptions {
   alertConfig?: Partial<AlertRuleConfig>;
   marketThresholds?: MarketThresholdRules;
   indexThresholds?: ManagedIndexThresholdMap;
+  fusionStrategy?: Partial<FusionStrategyConfig>;
   isStopped: () => boolean;
   onAlertTriggered?: (event: AlertEventInput) => void;
 }
 
 export interface DashboardBuildContext {
+  /** 从连续交易切到午休或盘后时的最后一次实时行情。 */
+  justClosedSession?: boolean;
   mode: CollectorMode;
   phase: MarketPhase;
   nowMs: number;
@@ -134,6 +146,7 @@ export class DashboardStateBuilder {
 
   private readonly alertEngine: AlertEngine;
   private readonly thresholdAlertEngine = new ThresholdAlertEngine();
+  private readonly fusionEngine: FusionStrategyEngine;
   private hydratedTradeDate: string | null = null;
   private baselineMode: BaselineMode;
   private customCybScopeGroup: CybScopeGroup;
@@ -164,6 +177,10 @@ export class DashboardStateBuilder {
         : {}),
       ...(options.alertConfig ?? {}),
     });
+    this.fusionEngine = new FusionStrategyEngine({
+      ...DEFAULT_FUSION_STRATEGY_CONFIG,
+      ...(options.fusionStrategy ?? {}),
+    });
     this.marketThresholds = sanitizeMarketThresholdRules(
       options.marketThresholds,
       DEFAULT_MARKET_THRESHOLD_RULES
@@ -189,6 +206,45 @@ export class DashboardStateBuilder {
 
   updateIndexThresholds(next: ManagedIndexThresholdMap | null | undefined): void {
     this.indexThresholds = sanitizeIndexThresholdRules(next, {});
+  }
+
+  updateFusionStrategy(next: Partial<FusionStrategyConfig> | null | undefined): void {
+    this.fusionEngine.updateConfig(next);
+  }
+
+  clearFusionPosition(symbol: string, nowMs: number, side?: 'FWD' | 'REV'): FusionPositionRow {
+    const next = this.fusionEngine.clearPosition(symbol, nowMs, side);
+    if (!this.isStopped()) {
+      for (const row of this.fusionEngine.getPositions()) {
+        if (row.symbol === next.symbol && (!side || row.side === side)) this.db.upsertFusionPosition(row);
+      }
+    }
+    return next;
+  }
+
+  recordManualFusionEntry(params: {
+    symbol: string;
+    name: string;
+    tradeDate: string;
+    price: number;
+    side?: 'FWD' | 'REV';
+    nowMs: number;
+  }): FusionPositionRow {
+    const snap = this.store.latestSnapshots.get(params.symbol.trim().toUpperCase());
+    const minuteIndex = snap ? (resolveSnapshotMinute(snap.timestampMs)?.minuteIndex ?? null) : null;
+    const next = this.fusionEngine.recordManualEntry({
+      symbol: params.symbol,
+      name: params.name,
+      tradeDate: params.tradeDate,
+      minuteIndex,
+      price: params.price,
+      side: params.side,
+      nowMs: params.nowMs,
+    });
+    if (!this.isStopped()) {
+      this.db.upsertFusionPosition(next);
+    }
+    return next;
   }
 
   updateEnergyConfig(next: Partial<EnergyEngineConfig>): void {
@@ -221,11 +277,14 @@ export class DashboardStateBuilder {
     if (!displayDate || this.isStopped()) {
       this.hydratedTradeDate = null;
       this.thresholdAlertEngine.resetForTradeDate(displayDate, []);
+      this.fusionEngine.hydrate(displayDate, [], []);
       return;
     }
     this.hydratedTradeDate = displayDate;
     const hydratedKeys = this.db.getTriggeredRuleKeys(displayDate);
     this.thresholdAlertEngine.resetForTradeDate(displayDate, hydratedKeys);
+    const fusionPositions = this.db.getFusionPositions();
+    this.fusionEngine.hydrate(displayDate, fusionPositions, hydratedKeys);
   }
 
   buildStoppedFallbackState(
@@ -414,6 +473,117 @@ export class DashboardStateBuilder {
       this.recordAndDispatchAlert(event);
     }
 
+    // 5. 评估 Fusion 做 T 实时策略（仅自选股，依赖两市 000001.SH + 399106.SZ 及中证1000/上证50）
+    const fusionConfig = this.fusionEngine.getConfig();
+    // 午休/收盘后看板进入 REPLAY，仅切段当次的终态快照可推进实时持仓。
+    const closing = ctx.justClosedSession === true &&
+      (ctx.phase === 'LUNCH_BREAK' || ctx.phase === 'POST_MARKET') &&
+      ctx.failoverStatus.consecutiveFailures === 0 && ctx.failoverStatus.lastUpdatedAt !== null &&
+      ctx.nowMs - ctx.failoverStatus.lastUpdatedAt <= 15_000;
+    const fusionContext = closing ? { ...ctx, mode: 'LIVE' as const } : ctx;
+    const marketProfile = this.getPredictionProfile(MARKET_TOTAL_SYMBOL, ctx.displayTradeDate);
+    const marketBaseline5d = this.getMultiDayBaseline?.(MARKET_TOTAL_SYMBOL, ctx.displayTradeDate);
+    const indexPct = (symbol: string, t: number): number | null => {
+      const snap = this.store.latestSnapshots.get(symbol);
+      const closingPrice = this.store.todayBars.get(symbol)?.find((b) => b.minuteIndex === t)?.price;
+      const prevClose = snap?.tradeDate === ctx.displayTradeDate ? snap.prevClose : null;
+      if (!closingPrice || !prevClose || prevClose <= 0) return null;
+      return (closingPrice / prevClose - 1) * 100;
+    };
+    // 两市、大小盘和标的都取同一根闭合分钟，避免把下一分钟的实时涨幅带入信号。
+    const contexts = new Map<number, ReturnType<typeof computeMarketFusionContext>>();
+    const marketAt = (t: number) => {
+      const cached = contexts.get(t);
+      if (cached) return cached;
+      const context = computeMarketFusionContext({
+        todayBars: marketTotal.todaySeries,
+        prevBars: marketTotal.prevSeries,
+        prevFullDayTurnover: marketTotal.prevFullDayTurnover,
+        predictionProfile: marketProfile,
+        baseline5dBars: marketBaseline5d?.bars ?? null,
+        csi1000ChangePct: indexPct('000852.SH', t),
+        sse50ChangePct: indexPct('000016.SH', t),
+        minuteIndex: t,
+        currentTodayCumTurnover: null,
+        config: fusionConfig,
+      });
+      contexts.set(t, context);
+      return context;
+    };
+    const marketContext = marketAt(marketTotal.todaySeries.at(-1)?.minuteIndex ?? -1);
+
+    const fusionSymbols: FusionSymbolEvaluationInput[] = watchlist.map((symbolState) => {
+      const cfgItem = ctx.watchlistItems.find(
+        (item) => item.symbol.trim().toUpperCase() === symbolState.symbol.trim().toUpperCase()
+      );
+      const snap = symbolState.quote;
+      const snapMinute = snap && resolveSnapshotMinute(snap.timestampMs);
+      const snapshotValid =
+        fusionContext.mode === 'LIVE' &&
+        snap !== null &&
+        (!closing || (snapMinute?.elapsedSeconds === 60 &&
+          snapMinute.minuteIndex === (ctx.phase === 'LUNCH_BREAK' ? 119 : 239))) &&
+        ctx.nowMs - snap.timestampMs <= Math.max(UPSTREAM_SNAPSHOT_STALE_MIN_MS, ctx.failoverStatus.effectiveIntervalSec * 4000) &&
+        (!ctx.displayTradeDate || snap.tradeDate === ctx.displayTradeDate);
+      const minuteIndex = snapMinute?.minuteIndex ?? currentMinuteIndex;
+
+      // 仅传递完整已闭合分钟序列（绝不把 3 秒未闭合残缺成交额塞入 todayBars，避免拉低 etf_roll5）
+      const todayBars: FusionBarPoint[] = symbolState.todaySeries.map((b) => ({
+        minuteIndex: b.minuteIndex,
+        price: b.price,
+        cumVolume: b.cumVolume,
+        cumTurnover: b.cumTurnover,
+        barTurnover: b.barTurnover,
+      }));
+
+      return {
+        symbol: symbolState.symbol,
+        name: symbolState.name,
+        enabled: cfgItem ? parseWatchlistFusionEnabled(cfgItem) : true,
+        snapshotValid,
+        price: snap?.price ?? null,
+        prevClose: snap?.prevClose ?? null,
+        minuteIndex,
+        cumVolume: snap?.volumeShares ?? null,
+        cumTurnover: snap?.turnover ?? null,
+        todayBars,
+      };
+    });
+
+    const fusionResult = this.fusionEngine.evaluate({
+      mode: fusionContext.mode,
+      marketAt,
+      phase: ctx.phase,
+      tradeDate: ctx.displayTradeDate,
+      timestampMs: ctx.nowMs,
+      globalStale: closing ? this.isLiveSnapshotStale(fusionContext) : stale,
+      marketContext,
+      symbols: fusionSymbols,
+    });
+
+    if (!this.isStopped()) {
+      for (const row of fusionResult.changedPositions) {
+        this.db.upsertFusionPosition(row);
+      }
+    }
+    for (const event of fusionResult.triggeredEvents) {
+      this.recordAndDispatchAlert(event);
+    }
+
+    const fusion: FusionDashboardState = {
+      enabled: fusionConfig.enabled,
+      popupWindowEnabled: fusionConfig.popupWindowEnabled,
+      preset: fusionConfig.preset,
+      spreadPct: marketContext.spreadPct,
+      rl2Blocked: marketContext.rl2Blocked,
+      revRl2BullBlocked: marketContext.revRl2BullBlocked,
+      mktProjJumpYi5: marketContext.mktProjJumpYi5,
+      mktCumSlope5d: marketContext.mktCumSlope5d,
+      marketFilterSource: marketContext.source,
+      positions: this.fusionEngine.getPositions(),
+      symbolStates: fusionResult.symbolStates,
+    };
+
     const status: CollectorStatus = {
       mode: ctx.mode,
       phase: ctx.phase,
@@ -442,6 +612,7 @@ export class DashboardStateBuilder {
       indices,
       watchlist,
       recentAlerts: [...this.recentAlerts],
+      fusion,
     };
   }
 
@@ -463,6 +634,7 @@ export class DashboardStateBuilder {
         cumRatio: row.cumRatio,
         ruleKey: row.ruleKey,
         thresholdMeta: row.thresholdMeta,
+        fusionMeta: row.fusionMeta,
         message: row.message,
         createdAt: row.createdAt,
       });

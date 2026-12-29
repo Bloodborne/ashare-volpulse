@@ -1,0 +1,95 @@
+import type { AlertEventRow, FusionAlertMeta, FusionSymbolLiveState, FusionTradeSide } from '../../../shared/types';
+import { getFusionExitReasonLabel, getFusionSignalTitle, isFusionAlertEventType } from '../../../core/fusionStrategyEngine';
+import { REPLAY_ALERT_PREFIX, SIMULATED_ALERT_PREFIX } from '../../../shared/constants';
+import { formatPrice, formatSignedPct } from './format';
+
+/** 旧快照只存一个方向，不能把同一笔仓位同时展示给正反两侧。 */
+export function fusionSideState(
+  state: FusionSymbolLiveState | null | undefined,
+  side: FusionTradeSide
+): FusionSymbolLiveState | undefined {
+  if (!state) return;
+  if (state.bySide) return state.bySide[side];
+  return (state.positionSide ?? 'FWD') === side ? state : undefined;
+}
+
+export function fusionPositionBadge(
+  state: FusionSymbolLiveState,
+  side: FusionTradeSide,
+  symbol: string
+) {
+  const rev = side === 'REV';
+  const name = rev ? '反T' : '正T';
+  const pnl = state.unrealizedPct == null ? '' : formatSignedPct(state.unrealizedPct, 2);
+  const title = [
+    state.statusHint,
+    state.entryPrice != null && `开仓 ${state.entryDate ?? ''} ${formatPrice(state.entryPrice, symbol)}`,
+    state.stopLossPrice != null && `${rev ? '防卖飞' : '止损'} ${formatPrice(state.stopLossPrice, symbol)}`,
+    state.vwap != null && `均价 ${formatPrice(state.vwap, symbol)}`,
+    state.etfRoll5 != null && `5m量比 ${state.etfRoll5.toFixed(2)}x`,
+    state.pendingExitReason && getFusionExitReasonLabel(state.pendingExitReason),
+  ].filter(Boolean).join(' · ');
+  if (state.pendingExitReason) {
+    return { title, tone: 'badge-warn', text: name + (rev ? '待买回' : '待卖出') };
+  }
+  if (state.inPosition) {
+    return {
+      title,
+      tone: state.unrealizedPct != null && state.unrealizedPct < 0 ? 'badge-down' : 'fusion-badge-hold',
+      text: name + (rev ? '待回补' : '持仓') + (pnl ? ' ' + pnl : ''),
+    };
+  }
+  const used = rev ? state.revEntriesToday : state.entriesToday;
+  const text = !state.enabled ? '已关闭' : state.availShares === 0 ? '已冻结' : used ? '今日已开' : '待机';
+  return { title, tone: 'badge-muted', text: name + text };
+}
+
+/** 分时横轴以分钟起点标注，信号和模拟成交展示该分钟的收盘时刻。 */
+export function fusionMinuteClose(index: number): string {
+  if (!Number.isInteger(index) || index < 0 || index > 239) return '—';
+  const minute = (index < 120 ? 9 * 60 + 31 : 13 * 60 + 1 - 120) + index;
+  return `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
+}
+
+export function fusionAction(meta: FusionAlertMeta | null | undefined, type: 'FUSION_BUY' | 'FUSION_SELL') {
+  const isBuy = type === 'FUSION_BUY';
+  const side = meta?.tradeSide ?? 'FWD';
+  const isRev = side === 'REV';
+  const isEntry = meta?.isEntry ?? (isRev ? !isBuy : isBuy);
+  const title = getFusionSignalTitle(meta, type);
+  const short = `${isBuy ? 'B' : 'S'}·${isRev ? '反' : '正'}${isEntry ? '开' : '平'}`;
+  const simulatedFill = !meta?.limitBlocked && (meta?.strategyId === 'fusion-12.28' || meta?.strategyId === 'stock_4249');
+  const weight = meta?.targetWeight == null ? '' : `目标 ${Math.round(meta.targetWeight * 100)}%`;
+  return { isBuy, isRev, isEntry, title, side, short, simulatedFill, weight };
+}
+
+export function fusionTimeline(meta: FusionAlertMeta, event: Pick<AlertEventRow, 'minuteIndex' | 'tradeDate'>) {
+  const signalDay = meta.signalDate && meta.signalDate !== event.tradeDate ? meta.signalDate + ' ' : '';
+  const signal = meta.signalMinuteIndex == null ? '' : `信号 ${signalDay}${fusionMinuteClose(meta.signalMinuteIndex)} · `;
+  return `${signal}模拟成交 ${fusionMinuteClose(event.minuteIndex)}`;
+}
+
+export function fusionChartMarkers(
+  events: readonly AlertEventRow[],
+  symbol: string,
+  tradeDate: string | null
+) {
+  return events.flatMap((event) => {
+    const { eventType, minuteIndex, fusionMeta: meta } = event;
+    if (!isFusionAlertEventType(eventType) || !meta || event.symbol !== symbol ||
+        event.tradeDate !== tradeDate || event.message.startsWith(SIMULATED_ALERT_PREFIX) ||
+        meta.limitBlocked || !Number.isInteger(minuteIndex) || minuteIndex < 0 || minuteIndex > 239 ||
+        !Number.isFinite(meta.triggerPrice) || meta.triggerPrice <= 0) return [];
+    const action = fusionAction(meta, eventType);
+    const prefix = event.message.startsWith(REPLAY_ALERT_PREFIX) ? '回放 · ' : '';
+    return [{
+      slotIndex: minuteIndex + 1,
+      price: meta.triggerPrice,
+      ...action,
+      timeline: prefix + (action.simulatedFill ? fusionTimeline(meta, event) : '历史触发'),
+      reason: meta.exitReason ? getFusionExitReasonLabel(meta.exitReason) : '',
+    }];
+  });
+}
+
+export type FusionChartMarker = ReturnType<typeof fusionChartMarkers>[number];

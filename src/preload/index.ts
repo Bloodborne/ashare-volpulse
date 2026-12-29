@@ -7,6 +7,7 @@ import type {
   CustomHttpProviderConfig,
   CustomProviderTestInput,
   DesktopShellState,
+  FusionTradeSide,
   HudMode,
   MarketDashboardState,
   MonitorConfig,
@@ -88,6 +89,17 @@ const api: PreloadApi = {
   simulateAlert: (direction: AlertDirection, symbol?: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.ALERT_SIMULATE, direction, symbol),
 
+  getFusionPositions: () => ipcRenderer.invoke(IPC_CHANNELS.FUSION_GET_POSITIONS),
+  clearFusionPosition: (symbol: string, side?: FusionTradeSide) =>
+    ipcRenderer.invoke(IPC_CHANNELS.FUSION_CLEAR_POSITION, symbol, side),
+  recordManualFusionEntry: (symbol: string, price: number, side?: FusionTradeSide) =>
+    ipcRenderer.invoke(IPC_CHANNELS.FUSION_RECORD_MANUAL_ENTRY, symbol, price, side),
+  simulateFusionAlert: (action: 'BUY' | 'SELL', symbol?: string, side?: FusionTradeSide) =>
+    ipcRenderer.invoke(IPC_CHANNELS.FUSION_SIMULATE_ALERT, action, symbol, side),
+  dismissFusionPopup: (alertId?: number) =>
+    ipcRenderer.invoke(IPC_CHANNELS.FUSION_POPUP_DISMISS, alertId),
+  getFusionPopupQueue: () => ipcRenderer.invoke(IPC_CHANNELS.FUSION_POPUP_GET_QUEUE),
+
   getReplayAvailableDates: () => ipcRenderer.invoke(IPC_CHANNELS.REPLAY_GET_DATES),
   getReplayState: () => ipcRenderer.invoke(IPC_CHANNELS.REPLAY_GET_STATE),
   loadReplayDate: (tradeDate?: string | null) =>
@@ -133,6 +145,16 @@ const api: PreloadApi = {
     ipcRenderer.on(IPC_CHANNELS.ALERT_TRIGGERED, handler);
     return () => {
       ipcRenderer.removeListener(IPC_CHANNELS.ALERT_TRIGGERED, handler);
+    };
+  },
+
+  onFusionPopupUpdated: (listener: (alerts: AlertDispatchPayload[]) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, alerts: AlertDispatchPayload[]) => {
+      listener(alerts);
+    };
+    ipcRenderer.on(IPC_CHANNELS.FUSION_POPUP_UPDATED, handler);
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.FUSION_POPUP_UPDATED, handler);
     };
   },
 

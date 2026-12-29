@@ -12,6 +12,8 @@ import {
 import { CanvasRenderer } from 'echarts/renderers';
 import { buildEnergyChartDataset } from '../../../shared/chartData';
 import type { AlertEventRow, MarketDashboardState } from '../../../shared/types';
+import { isFusionAlertEventType } from '../../../core/fusionStrategyEngine';
+import { fusionChartMarkers } from '../utils/fusion';
 import { buildEnergyChartOption } from './chartOption';
 
 // 按需注册所需图表与组件，显著缩减渲染层打包体积与启动开销
@@ -59,15 +61,17 @@ export function EnergyDualChart({
   const initDprRef = useRef<number>(getCurrentDevicePixelRatio());
 
   const dataset = useMemo(
-    () =>
-      buildEnergyChartDataset({
+    () => {
+      const source = buildEnergyChartDataset({
         market,
         symbol,
-        alerts,
+        alerts: alerts.filter((alert) => !isFusionAlertEventType(alert.eventType)),
         slopeWindow,
         expandThresholdPct,
         shrinkThresholdPct,
-      }),
+      });
+      return { ...source, fusionMarkers: fusionChartMarkers(alerts, symbol, source.tradeDate) };
+    },
     [market, symbol, alerts, slopeWindow, expandThresholdPct, shrinkThresholdPct]
   );
   const datasetRef = useRef(dataset);
@@ -163,14 +167,22 @@ export function EnergyDualChart({
   }, [dataset]);
 
   return (
-    <div className="chart-container-wrap">
-      <div ref={containerRef} className="chart-canvas" />
-      {!dataset.hasData && (
-        <div className="chart-empty-overlay">
-          <span className="badge badge-warn">降级 / 暂无分时数据</span>
-          <span>{dataset.degradedReason ?? '当前标的尚无可用今/昨分时曲线，未用 0 填充'}</span>
+    <>
+      {dataset.fusionMarkers.length > 0 && dataset.priceSeries.some((p) => p !== null) && (
+        <div className="fusion-chart-key">
+          <span>B 买入 · S 卖出</span>
+          <span>正 / 反为交易方向，开 / 平为开仓与平仓。悬停查看信号及模拟成交时间。</span>
         </div>
       )}
-    </div>
+      <div className="chart-container-wrap">
+        <div ref={containerRef} className="chart-canvas" />
+        {!dataset.hasData && (
+          <div className="chart-empty-overlay">
+            <span className="badge badge-warn">降级 / 暂无分时数据</span>
+            <span>{dataset.degradedReason ?? '当前标的尚无可用今/昨分时曲线，未用 0 填充'}</span>
+          </div>
+        )}
+      </div>
+    </>
   );
 }

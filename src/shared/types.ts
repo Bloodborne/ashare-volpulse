@@ -25,8 +25,247 @@ export type ThresholdAlertRuleType =
   | 'CHANGE_PCT_ABOVE'
   | 'CHANGE_PCT_BELOW';
 
-/** 多态告警事件类型：急放/急缩（VOLUME_SLOPE）与各类阈值提醒 */
-export type AlertEventType = 'VOLUME_SLOPE' | ThresholdAlertRuleType;
+/** 多态告警事件类型：急放/急缩（VOLUME_SLOPE）、阈值提醒与 Fusion 做 T 买卖信号 */
+export type AlertEventType = 'VOLUME_SLOPE' | ThresholdAlertRuleType | 'FUSION_BUY' | 'FUSION_SELL';
+
+/** Fusion 做 T 策略预设版本 */
+export type FusionStrategyPreset = 'high_avg_ref' | 'same_freq';
+
+/** 前两个为当前策略，后两个用于读取历史告警。 */
+export type FusionStrategyId = 'fusion-12.28' | 'stock_4249' | 'etf_dual_t_mutex' | 'fusion_high_avg_ref';
+
+/** 做 T 交易方向（FWD=正T先买后卖，REV=反T先卖后买） */
+export type FusionTradeSide = 'FWD' | 'REV';
+
+/** Fusion 做 T 大盘量能过滤模式 */
+export type FusionMarketFilterMode = 'proj_rising' | 'not_shrinking_hard' | 'none';
+
+/** Fusion 做 T 尾盘隔夜闸门 */
+export type FusionOvernightGate = 'always' | 'above_vwap';
+
+/** Fusion 做 T 出场原因枚举 */
+export type FusionExitReason =
+  | 'RETEST_45'
+  | 'TRAILING_DRAWDOWN'
+  | 'SHRINK_BREAKOUT'
+  | 'REV_DEEP_REBOUND'
+  | 'STOP_LOSS'
+  | 'ACT15_T2_VWAP_BREAK'
+  | 'ACT15_T1_NO_NEW_HIGH'
+  | 'ACT15_T3_VOL_STALL'
+  | 'NEXT_DAY_FORCE_T1'
+  | 'EOD_FORCE_T0'
+  | 'EOD_GATE_EXIT'
+  | 'REV_STOP_LOSS'
+  | 'REV_RECLAIM_VWAP'
+  | 'REV_T1_NO_NEW_LOW'
+  | 'REV_T3_VOL_RECOVER'
+  | 'REV_NEXT_DAY_FORCE_T1'
+  | 'REV_EOD_FORCE_T0';
+
+/** 兼容旧版配置文件。固定策略仅沿用全局开关、弹窗开关、ETF 反 T 开关。 */
+export interface FusionStrategyConfig {
+  enabled: boolean;
+  popupWindowEnabled: boolean;
+  preset: FusionStrategyPreset;
+  etfW: number;
+  etfShrinkL: number;
+  etfShrinkTh: number;
+  etfExpandTh: number;
+  etfTurnDelta: number;
+  etfSpikeCap: number;
+  mktFilterMode: FusionMarketFilterMode;
+  mktFilterTh: number;
+  vwapProx: number;
+  maxVwapDist: number;
+  antiKnife: boolean;
+  sessionStartBar: number;
+  sessionEndBar: number;
+  rl2: boolean;
+  rl2Band: number;
+  rl2Shrink: number;
+  maxEntriesPerDay: number;
+  d1Grace: number;
+  d2Grace: number;
+  vwapBuf: number;
+  vwapConfirm: number;
+  tWait: number;
+  pbPct: number;
+  nearHighPct: number;
+  brkEps: number;
+  shrinkExitThresh: number;
+  enableR1D2: boolean;
+  r1D2Slope: number;
+  stopLoss: number;
+  maxHoldDays: number;
+  overnightGate: FusionOvernightGate;
+  enforceLimits: boolean;
+  /** 仅控制新的反 T 卖开，不影响已有反 T 的回补。 */
+  etfReverseEnabled: boolean;
+  revShrinkTh: number;
+  revExpandTh: number;
+  revTurnDelta: number;
+  revSpikeCap: number;
+  revMktTh: number;
+  revVwapProx: number;
+  revMaxVwapDist: number;
+  revRl2BullBand: number;
+  revRl2BullExpand: number;
+  revStopLoss: number;
+  revD1Grace: number;
+  revD2Grace: number;
+  revVwapBuf: number;
+  revVwapConfirm: number;
+  revTWait: number;
+  revPbPct: number;
+  revNearLowPct: number;
+  revBrkEps: number;
+  revShrinkExitThresh: number;
+  revT3Slope: number;
+  revMaxHoldDays: number;
+}
+
+/** Fusion 做 T 信号结构化元信息（序列化存入 alert_events.fusion_meta_json） */
+export interface FusionAlertMeta {
+  action: 'BUY' | 'SELL';
+  preset: FusionStrategyPreset;
+  /** 触发策略标识（兼容历史未写入该字段的落库记录） */
+  strategyId?: FusionStrategyId;
+  /** 交易方向：FWD=正T，REV=ETF反T（缺省视为 FWD） */
+  tradeSide?: FusionTradeSide;
+  /** 是否为开仓信号（正T买入=true，反T卖开=true；平仓=false） */
+  isEntry?: boolean;
+  signalDate?: string;
+  signalMinuteIndex?: number;
+  targetWeight?: number;
+  triggerPrice: number;
+  vwap: number | null;
+  etfRoll5: number | null;
+  mktProjJumpYi5: number | null;
+  spreadPct: number | null;
+  exitReason: FusionExitReason | null;
+  entryPrice: number | null;
+  unrealizedPct: number | null;
+  stopLossPrice: number | null;
+  limitBlocked: boolean;
+  ruleSummary: string;
+  invalidation: string;
+}
+
+export interface FusionSignalTime {
+  date: string;
+  minute: number;
+}
+
+export interface FusionRetest {
+  wait: 45 | 60;
+  reference: number;
+  other: number | null;
+  armed: boolean;
+  start: number | null;
+  extreme: number;
+  total: number;
+  count: number;
+}
+
+/** 分方向持久化。峰值时钟按交易分钟计，跨日不包含午休和隔夜。 */
+export interface FusionTracking {
+  order?: FusionSignalTime & { summary: string };
+  exit?: FusionSignalTime;
+  shrinkExit?: FusionSignalTime;
+  peak?: number;
+  peakAt?: number;
+  shrinkAt?: number;
+  retraces?: number;
+  probes?: FusionRetest[];
+}
+
+/** fusion_positions 按 (symbol, side) 独立交收与恢复。 */
+export interface FusionPositionRow {
+  tracking?: FusionTracking;
+  symbol: string;
+  name: string;
+  status: 'OPEN' | 'CLOSED';
+  side: FusionTradeSide;
+  /** 本方向可卖底仓，不能借用另一方向的份额。 */
+  availShares: number;
+  /** 当日新买处于 T+1 冻结态份额 */
+  frozenShares: number;
+  /** 最近一次完成 T+1 开盘交收的交易日 */
+  settlementDate: string | null;
+  entryDate: string | null;
+  entryMinuteIndex: number | null;
+  entryPrice: number | null;
+  entryDayMaxPrice: number | null;
+  entryDayMinPrice: number | null;
+  holdTradingDays: number;
+  lastEvalDate: string | null;
+  lastEvalMinuteIndex: number | null;
+  refHigh: number | null;
+  seenPullback: boolean;
+  troughSinceHigh: number | null;
+  inSurge: boolean;
+  surgeStartMinuteIndex: number | null;
+  surgeMaxPrice: number | null;
+  surgeVolSum: number;
+  surgeVolCount: number;
+  seenAboveVwap: boolean;
+  belowVwapCount: number;
+  refLow: number | null;
+  seenBounce: boolean;
+  peakSinceLow: number | null;
+  inDipRetest: boolean;
+  retestStartMinuteIndex: number | null;
+  retestMinPrice: number | null;
+  retestVolSum: number;
+  retestVolCount: number;
+  seenBelowVwap: boolean;
+  aboveVwapCount: number;
+  pendingExitReason: FusionExitReason | null;
+  entriesTodayDate: string | null;
+  entriesTodayCount: number;
+  revEntriesTodayCount: number;
+  updatedAt: number;
+}
+
+/** 单只自选股实时 Fusion 做 T 状态视图（供 HUD 与自选股列表展示） */
+export interface FusionSymbolLiveState {
+  bySide?: Partial<Record<FusionTradeSide, FusionSymbolLiveState>>;
+  enabled: boolean;
+  strategyId: FusionStrategyId | null;
+  inPosition: boolean;
+  positionSide: FusionTradeSide | null;
+  availShares: number | null;
+  frozenShares: number | null;
+  entryDate: string | null;
+  entryPrice: number | null;
+  holdTradingDays: number;
+  unrealizedPct: number | null;
+  stopLossPrice: number | null;
+  vwap: number | null;
+  etfRoll5: number | null;
+  entriesToday: number;
+  revEntriesToday: number;
+  lastSignalAction: 'BUY' | 'SELL' | null;
+  lastSignalReason: string | null;
+  pendingExitReason: FusionExitReason | null;
+  statusHint: string;
+}
+
+/** 看板推送的 Fusion 做 T 全局汇总状态 */
+export interface FusionDashboardState {
+  enabled: boolean;
+  popupWindowEnabled: boolean;
+  preset: FusionStrategyPreset;
+  spreadPct: number | null;
+  rl2Blocked: boolean;
+  revRl2BullBlocked: boolean;
+  mktProjJumpYi5: number | null;
+  mktCumSlope5d: number | null;
+  marketFilterSource: '10d_profile' | 'prev_day_fallback' | 'unavailable';
+  positions: FusionPositionRow[];
+  symbolStates: Record<string, FusionSymbolLiveState>;
+}
 
 /** 阈值提醒视觉方向（up=暖红/琥珀高亮，down=绿色高亮） */
 export type ThresholdAlertTone = 'up' | 'down';
@@ -338,6 +577,8 @@ export interface MarketDashboardState {
   indices: SymbolEnergySnapshot[];
   watchlist: SymbolEnergySnapshot[];
   recentAlerts: AlertEventInput[];
+  /** Fusion 做 T 策略全局与单标的实时状态（可选，向后兼容旧状态） */
+  fusion?: FusionDashboardState;
 }
 
 export type SecretSource = 'safeStorage' | 'env' | 'credentialsFile' | 'none';
@@ -405,8 +646,10 @@ export interface AlertEventInput {
   cumRatio: number | null;
   /** 阈值提醒的确定性规则键（用于当日一次与盘中重启水合）；急缩放事件为 null */
   ruleKey?: string | null;
-  /** 阈值提醒结构化元信息；急缩放事件为 null */
+  /** 阈值提醒结构化元信息；急缩放与 Fusion 事件为 null */
   thresholdMeta?: ThresholdAlertMeta | null;
+  /** Fusion 做 T 信号结构化元信息；急缩放与阈值事件为 null */
+  fusionMeta?: FusionAlertMeta | null;
   message: string;
   createdAt: number;
 }
@@ -552,6 +795,8 @@ export interface MonitorConfig {
   marketThresholds?: MarketThresholdRules;
   /** 受管核心/可选扩展指数的价格与涨跌幅阈值提醒规则（不纳入复盘回放参数） */
   indexThresholds?: ManagedIndexThresholdMap;
+  /** Fusion 做 T 实时策略与弹窗配置（不纳入复盘回放参数） */
+  fusionStrategy?: FusionStrategyConfig;
 }
 
 /** 单只自选股自定义告警阈值覆写（序列化存入 watchlist.custom_thresholds_json） */
@@ -563,6 +808,8 @@ export interface WatchlistThresholdOverride extends SymbolThresholdRules {
   shrinkMultipleThreshold?: number;
   matchMode?: AlertMatchModeType;
   cooldownMinutes?: number;
+  /** 是否对该自选股启用 Fusion 做 T 实时监控与弹窗（缺省为 true） */
+  fusionEnabled?: boolean;
 }
 
 export interface WatchlistAddInput {

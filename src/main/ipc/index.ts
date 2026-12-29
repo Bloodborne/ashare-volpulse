@@ -1,6 +1,7 @@
 import { registerAlertIpcHandlers } from './alertIpc';
 import { registerCleanupIpcHandlers } from './cleanupIpc';
 import { registerCustomProviderIpcHandlers } from './customProviderIpc';
+import { registerFusionIpcHandlers } from './fusionIpc';
 import { registerMarketIpcHandlers } from './marketIpc';
 import { registerReplayIpcHandlers } from './replayIpc';
 import { registerSecretIpcHandlers } from './secretIpc';
@@ -14,6 +15,7 @@ export {
   registerAlertIpcHandlers,
   registerCleanupIpcHandlers,
   registerCustomProviderIpcHandlers,
+  registerFusionIpcHandlers,
   registerMarketIpcHandlers,
   registerReplayIpcHandlers,
   registerSecretIpcHandlers,
@@ -22,7 +24,7 @@ export {
   registerWatchlistIpcHandlers,
 };
 
-/** 统一按 8 个业务领域注册全部主进程 IPC 处理器 */
+/** 统一按 10 个业务领域注册全部主进程 IPC 处理器 */
 export function registerAllIpcHandlers(ctx: MainIpcContext): void {
   registerMarketIpcHandlers(ctx);
   registerWatchlistIpcHandlers(ctx);
@@ -30,6 +32,7 @@ export function registerAllIpcHandlers(ctx: MainIpcContext): void {
   registerSecretIpcHandlers(ctx);
   registerCustomProviderIpcHandlers(ctx);
   registerAlertIpcHandlers(ctx);
+  registerFusionIpcHandlers(ctx);
   registerReplayIpcHandlers(ctx);
   registerUpdateIpcHandlers(ctx);
   registerCleanupIpcHandlers(ctx);

@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  formatFusionPrice,
+  getFusionExitReasonLabel,
+  isFusionAlertEventType,
+} from '../../../core/fusionStrategyEngine';
+import {
   getThresholdCategoryLabel,
   isThresholdAlertEventType,
   resolveThresholdAlertTone,
@@ -17,6 +22,7 @@ import type {
 } from '../../../shared/types';
 import { playAlertSound } from '../audio/alertSound';
 import { ZoomToast } from '../components/ZoomToast';
+import { fusionAction, fusionPositionBadge, fusionSideState } from '../utils/fusion';
 import {
   extractAlertBaselineTag,
   formatBaselineCopy,
@@ -52,7 +58,7 @@ export interface HudAlertPresentation {
   summaryText: string;
 }
 
-/** 按多态告警事件类型解析 HUD 呼吸高亮样式与标准/极简横幅文案（兼容阈值提醒可空斜率字段） */
+/** 按多态告警事件类型解析 HUD 呼吸高亮样式与标准/极简横幅文案（兼容阈值提醒与 Fusion 做 T 信号） */
 export function resolveHudAlertPresentation(
   activeAlert: AlertDispatchPayload | null
 ): HudAlertPresentation {
@@ -65,6 +71,21 @@ export function resolveHudAlertPresentation(
     : activeAlert.isSimulated
       ? '[模拟测试] '
       : '';
+
+  if (isFusionAlertEventType(activeAlert.eventType)) {
+    const meta = activeAlert.fusionMeta;
+    const { isBuy, isRev, isEntry, title, simulatedFill, weight } = fusionAction(meta, activeAlert.eventType);
+    const detail = meta
+      ? isEntry
+        ? `${formatFusionPrice(meta.triggerPrice, activeAlert.symbol)} · ${isRev ? '防卖飞' : '止损'} ${formatFusionPrice(meta.stopLossPrice, activeAlert.symbol)}`
+        : `${getFusionExitReasonLabel(meta.exitReason)} ${formatFusionPrice(meta.triggerPrice, activeAlert.symbol)}`
+      : activeAlert.message;
+    return {
+      pulseClass: isBuy ? 'pulse-surge' : 'pulse-shrink',
+      bannerClass: isBuy ? 'surge' : 'shrink',
+      summaryText: [`${prefix}${simulatedFill && !activeAlert.isSimulated ? '模拟' : ''}${title}`, activeAlert.name, weight, detail].filter(Boolean).join(' · '),
+    };
+  }
 
   if (isThresholdAlertEventType(activeAlert.eventType)) {
     const tone =
@@ -625,6 +646,19 @@ export function HudContent({
                       >
                         {statusBadge.label}
                       </span>
+                      <div className="hud-fusion-positions">
+                        {(['FWD', 'REV'] as const).map((side) => {
+                          const live = market?.fusion?.symbolStates[item.symbol.toUpperCase()];
+                          const leg = fusionSideState(live, side);
+                          if (!leg?.enabled || !(leg.inPosition || leg.pendingExitReason || leg.availShares === 0)) return null;
+                          const badge = fusionPositionBadge(leg, side, item.symbol);
+                          return (
+                            <span key={side} className={`badge badge-compact ${badge.tone}`} title={badge.title}>
+                              {badge.text}
+                            </span>
+                          );
+                        })}
+                      </div>
                     </div>
                   );
                 })

@@ -163,6 +163,7 @@ describe('PollingScheduler custom HTTP provider integration', () => {
         initialCustomProviderConfig: configRef.current,
         nowFn: () => nowMs,
         backfillDelayMs: 0,
+        fusionStrategy: { enabled: false },
       });
 
       const state = await scheduler.tickOnce();
@@ -212,6 +213,7 @@ describe('PollingScheduler custom HTTP provider integration', () => {
         initialCustomProviderConfig: configRef.current,
         nowFn: () => nowMs,
         backfillDelayMs: 0,
+        fusionStrategy: { enabled: false },
       });
 
       // 1. 4 项能力均优先命中自定义源（calendar: custom > hithink）
@@ -296,6 +298,7 @@ describe('PollingScheduler custom HTTP provider integration', () => {
         initialCustomProviderConfig: configRef.current,
         nowFn: () => nowMs,
         backfillDelayMs: 0,
+        fusionStrategy: { enabled: false },
       });
 
       const state = await scheduler.tickOnce();

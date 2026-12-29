@@ -291,6 +291,7 @@ describe('Local Mock HTTP Server end-to-end self-test (Spec v1)', () => {
       initialCustomProviderConfig: settingsStore.load(),
       nowFn: () => nowMs,
       backfillDelayMs: 0,
+      fusionStrategy: { enabled: false },
     });
 
     try {
@@ -369,6 +370,7 @@ describe('Local Mock HTTP Server end-to-end self-test (Spec v1)', () => {
       initialCustomProviderConfig: settingsStore.load(),
       nowFn: () => nowMs,
       backfillDelayMs: 0,
+      fusionStrategy: { enabled: false },
     });
 
     try {

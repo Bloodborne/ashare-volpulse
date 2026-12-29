@@ -1,0 +1,122 @@
+import { describe, expect, it } from 'vitest';
+import { buildEnergyChartOption } from '@renderer/detail/chartOption';
+import {
+  fusionAction,
+  fusionChartMarkers,
+  fusionMinuteClose,
+  fusionPositionBadge,
+  fusionSideState,
+  fusionTimeline,
+} from '@renderer/utils/fusion';
+import { buildEnergyChartDataset } from '@shared/chartData';
+import { SIMULATED_ALERT_PREFIX } from '@shared/constants';
+import type {
+  AlertEventRow,
+  FusionAlertMeta,
+  FusionSymbolLiveState,
+  FusionTradeSide,
+} from '@shared/types';
+
+function event(side: FusionTradeSide, isEntry: boolean, minuteIndex: number): AlertEventRow {
+  const buy = (side === 'FWD') === isEntry;
+  return {
+    id: minuteIndex, isRead: false,
+    name: '科创50 ETF', symbol: '588000.SH', tradeDate: '2026-12-24', minuteIndex,
+    eventType: buy ? 'FUSION_BUY' : 'FUSION_SELL',
+    direction: null, slope: null, windowMultiple: null, cumRatio: null, message: '模拟成交',
+    createdAt: 0,
+    fusionMeta: {
+      action: buy ? 'BUY' : 'SELL', preset: 'high_avg_ref', strategyId: 'fusion-12.28',
+      tradeSide: side, isEntry, signalMinuteIndex: minuteIndex - 1, targetWeight: 0.3,
+      triggerPrice: 1.318, vwap: 1.316, etfRoll5: 1.4, mktProjJumpYi5: 0.5,
+      spreadPct: 0.5, exitReason: null, entryPrice: null, unrealizedPct: null,
+      stopLossPrice: null, limitBlocked: false, ruleSummary: '', invalidation: '',
+    },
+  };
+}
+
+function live(side: FusionTradeSide): FusionSymbolLiveState {
+  return {
+    enabled: true, strategyId: 'fusion-12.28', inPosition: true, positionSide: side,
+    availShares: side === 'REV' ? 0 : 1, frozenShares: 0, entryDate: '2026-12-24',
+    entryPrice: side === 'REV' ? 1.32 : 1.318, holdTradingDays: 0, unrealizedPct: -0.5,
+    stopLossPrice: null, vwap: 1.31, etfRoll5: 1.5, entriesToday: 1, revEntriesToday: 1,
+    lastSignalAction: null, lastSignalReason: null, pendingExitReason: null, statusHint: '',
+  };
+}
+
+describe('fusion-12.28 双向持仓与成交呈现', () => {
+  it('从旧单仓快照和独立快照提取正确方向，反 T 卖出底仓后仍然显示待回补', () => {
+    const FWD = live('FWD');
+    const REV = live('REV');
+    expect(fusionSideState(REV, 'FWD')).toBeUndefined();
+    expect(fusionSideState(REV, 'REV')).toBe(REV);
+    const state = { ...FWD, bySide: { FWD, REV } };
+    expect(fusionSideState(state, 'REV')?.entryPrice).toBe(1.32);
+    expect(fusionSideState(state, 'FWD')?.entryPrice).toBe(1.318);
+    expect(fusionPositionBadge(REV, 'REV', '588000.SH')).toMatchObject({
+      text: '反T待回补 -0.50%', tone: 'badge-down',
+    });
+    expect(fusionPositionBadge(
+      { ...REV, pendingExitReason: 'REV_STOP_LOSS' }, 'REV', '588000.SH'
+    ).text).toBe('反T待买回');
+  });
+
+  it('旧事件缺省正 T，旧反 T 可按卖开买平推断，不冒充新模拟成交', () => {
+    const old: FusionAlertMeta = {
+      ...event('REV', true, 10).fusionMeta!, strategyId: 'etf_dual_t_mutex',
+      isEntry: undefined, targetWeight: undefined, signalMinuteIndex: undefined,
+    };
+    expect(fusionAction(old, 'FUSION_SELL')).toMatchObject({
+      short: 'S·反开', simulatedFill: false, weight: '', isEntry: true,
+    });
+    expect(fusionAction(old, 'FUSION_BUY').short).toBe('B·反平');
+    expect(fusionAction(null, 'FUSION_BUY').short).toBe('B·正开');
+    expect(fusionAction(null, 'FUSION_SELL').short).toBe('S·正平');
+  });
+
+  it('区分分钟收盘信号和实际模拟成交，跨午休及跨日标签无误', () => {
+    expect([0, 119, 120, 239].map(fusionMinuteClose)).toEqual(['09:31', '11:30', '13:01', '15:00']);
+    const e = event('FWD', false, 120);
+    expect(fusionTimeline(e.fusionMeta!, e)).toBe('信号 11:30 · 模拟成交 13:01');
+    expect(fusionTimeline(
+      { ...e.fusionMeta!, signalDate: '2026-12-23', signalMinuteIndex: 239 },
+      { ...e, minuteIndex: 0 }
+    )).toBe('信号 2026-12-23 15:00 · 模拟成交 09:31');
+  });
+
+  it('只在相符的标的与交易日标注有效买卖，排除测试、受阻和无效价格', () => {
+    const e = event('FWD', true, 57);
+    const events = [
+      e, { ...e, symbol: '159915.SZ' }, { ...e, tradeDate: '2026-12-25' },
+      { ...e, minuteIndex: 240 }, { ...e, message: SIMULATED_ALERT_PREFIX + e.message },
+      { ...e, fusionMeta: { ...e.fusionMeta!, limitBlocked: true } },
+      { ...e, fusionMeta: { ...e.fusionMeta!, triggerPrice: NaN } },
+      { ...e, fusionMeta: null },
+    ];
+    expect(fusionChartMarkers(events, e.symbol, null)).toHaveLength(0);
+    const markers = fusionChartMarkers(events, e.symbol, e.tradeDate);
+    expect(markers).toHaveLength(1);
+    expect(markers[0]).toMatchObject({ slotIndex: 58, short: 'B·正开', weight: '目标 30%' });
+  });
+
+  it('两个方向在同一时间成交，价格图和悬浮提示同时保留两个开平标记', () => {
+    const events = [event('REV', true, 122), event('FWD', false, 122)];
+    const { symbol, tradeDate } = events[0];
+    const dataset = buildEnergyChartDataset({ market: null, alerts: [], symbol });
+    dataset.priceSeries[123] = 1.318;
+    const fusionMarkers = fusionChartMarkers(events, symbol, tradeDate);
+    const option = buildEnergyChartOption({ ...dataset, fusionMarkers }) as {
+      series: { name: string; markPoint?: { data: { label: { formatter: string; position: string } }[] } }[];
+      tooltip: { formatter: (params: unknown) => string };
+    };
+    const points = option.series.find(s => s.name === dataset.priceSeriesName)?.markPoint?.data;
+    expect(points?.map(p => p.label.formatter)).toEqual(['S·反开', 'S·正平']);
+    expect(points?.map(p => p.label.position)).toEqual(['top', 'bottom']);
+    const html = option.tooltip.formatter([{ axisValueIndex: 123 }]);
+    expect(html).toContain('S·反开');
+    expect(html).toContain('S·正平');
+    expect(html).toContain('模拟成交 13:03');
+    expect(html).not.toContain('快速放量');
+  });
+});

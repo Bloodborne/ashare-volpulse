@@ -72,8 +72,9 @@
 | 文档 | 面向读者 | 内容摘要 |
 | --- | --- | --- |
 | **[功能使用说明](docs/USER_GUIDE.md)** | 终端用户 | 全模块功能详解、指标与基线口径、阈值提醒、复盘回放与设置说明 |
+| **[ETF 与个股做 T 策略（fusion-12.28）](docs/etf-fusion-12-28-independent.md)** | 策略用户 / 研究者 | ETF 正 T #4249 + 反 T #258665 独立版（各日限开 1 次、可并存、每笔 30% 测算）及[个股正 T #4249](docs/etf-fusion-12-28-independent.md#stock-4249)（保留买入前 3 分钟贴均价线条件），区分信号与模拟成交、分时图按方向与开平仓标记 B/S，不自动下单 |
 | **[自定义 HTTP 数据源接入指南](docs/CUSTOM_PROVIDER.md)** | 进阶用户 / 开发者 | v1 HTTP JSON 接入协议、5 个端点契约、单位规范、参考代码与 `curl` 自检 |
-| **[技术架构与开发指南](docs/ARCHITECTURE.md)** | 开发者 | 技术栈、进程架构、算法公式、数据源策略、本地开发与双端打包 |
+| **[技术架构与开发指南](docs/ARCHITECTURE.md)** | 开发者 | 技术栈、进程架构、算法公式、数据源策略、本地开发与双端打包（若遇 `Error: Electron uninstall` 可执行 `npm run ensure:electron`，`npm run dev` 亦会自动经国内镜像补全 Electron 二进制） |
 | **[版本更新记录](CHANGELOG.md)** | 所有用户 | 各版本功能演进、修复明细与升级/回退说明 |
 
 - **开源协议**：[MIT License](LICENSE)
