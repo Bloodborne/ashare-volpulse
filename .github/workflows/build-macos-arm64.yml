@@ -22,6 +22,15 @@ on:
         required: false
         default: ''
         type: string
+      runner:
+        description: GitHub macOS runner（均产出原生 arm64 包；arm64 池拥堵时选 macos-15-intel）
+        required: false
+        default: macos-15-intel
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-15
+          - macos-latest
 
 permissions:
   contents: read
@@ -33,7 +42,7 @@ concurrency:
 jobs:
   build-macos-arm64:
     name: Build macOS ARM64 (${{ inputs.target || 'app' }})
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 20
 
     steps:
